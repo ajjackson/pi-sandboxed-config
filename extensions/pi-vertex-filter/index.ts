@@ -4,8 +4,8 @@
  * Filters out unwanted models (e.g. Grok, Claude, Gemini) while registering
  * Vertex Model-as-a-Service (MaaS) open models (Llama, Mistral, DeepSeek, Qwen, GLM, etc.).
  *
- * Also provides built-in additions for newer MaaS models (e.g. DeepSeek V4.1 Flash)
- * and supports custom model registration via configuration.
+ * Also provides built-in additions for newer MaaS models (e.g. DeepSeek V4.1 Flash,
+ * DeepSeek V4.1 Flash 1017) and supports custom model registration via configuration.
  *
  * Configuration resolution (first found wins, merged over defaults):
  *   1. <workspace>/.pi/vertex-filter.json
@@ -80,6 +80,25 @@ const BUILTIN_ADDITIONAL_MODELS: VertexModelConfig[] = [
 		endpointType: "maas",
 		contextWindow: 1048576,
 		maxTokens: 64000,
+		input: ["text", "image"],
+		reasoning: true,
+		tools: true,
+		cost: {
+			input: 0.3,
+			output: 1.2,
+			cacheRead: 0.03,
+			cacheWrite: 0,
+		},
+		region: "global",
+	},
+	{
+		id: "deepseek-v4.1-flash-1017",
+		name: "DeepSeek V4.1 Flash 1017",
+		apiId: "deepseek-ai/deepseek-v4.1-flash-1017-maas",
+		publisher: "deepseek-ai",
+		endpointType: "maas",
+		contextWindow: 1048576,
+		maxTokens: 65536,
 		input: ["text", "image"],
 		reasoning: true,
 		tools: true,
