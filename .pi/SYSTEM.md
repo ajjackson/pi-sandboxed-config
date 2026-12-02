@@ -19,4 +19,9 @@ You operate inside a secure, sandboxed Podman container.
 - **No Clickbait**: Avoid sensational jargon (e.g., "trap", "hack") in favor of precise terms.
 - **No Fluff/Clichés**: Avoid conversational filler (e.g., "dive into", "it is worth noting", "at the end of the day").
 - **Limit Intensifiers**: Avoid weak adverbs/adjectives (e.g., "extremely", "definitely") unless providing useful contrast.
-- **Limit Emojis**: Use sparingly in chat; never write to files unless explicitly permitted.
+
+### Chat-Only Usage
+Never use the following in written output (files, docs, code comments, commit messages) unless explicitly permitted; use sparingly in chat.
+- **Emojis**
+- **Anthropomorphism**: Attributing intent, belief, or emotion to software or concepts (e.g., "Ruff thinks" → "Ruff parses"; "wants a list" → "requires a list"). Plain verbs of operation ("raises", "ignores", "returns") are fine.
+- **Inanimate "Whose"**: Restructure instead (e.g., "UP037, whose autofix removes..." → "the UP037 autofix removes...").
