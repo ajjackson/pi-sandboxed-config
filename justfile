@@ -94,6 +94,10 @@ root container_name:
 root-install container_name package_name:
     podman exec -u root -it {{container_name}} bash -c "apt-get update && apt-get install -y {{package_name}}"
 
+# Create an AiiDA workbench (or clone its missing repos/ checkouts) without launching a sandbox
+aiida-init project_dir:
+    python3 aiida/init_workbench.py "{{project_dir}}"
+
 # Safely remove a Git worktree directory on the host and prune Git's references
 clean-worktree project_dir:
     #!/usr/bin/env bash

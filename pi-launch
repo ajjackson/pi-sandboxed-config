@@ -149,7 +149,7 @@ def get_git_ref(project_path):
         return None
 
 
-def get_git_ro_mounts(project_path):
+def get_git_ro_mounts(project_path, container_path="/workspace"):
     """
     Mount Git metadata read-only (:ro,z) to allow live inspection of HEAD,
     branch, and commit hash without granting write permission to Git history.
@@ -160,8 +160,8 @@ def get_git_ro_mounts(project_path):
 
     mounts = []
     if git_indicator.is_dir():
-        # Standard repository: protect .git by mounting it read-only over rw /workspace
-        mounts.extend(["-v", f"{git_indicator}:/workspace/.git:ro,z"])
+        # Standard repository: protect .git by mounting it read-only over the rw workspace
+        mounts.extend(["-v", f"{git_indicator}:{container_path}/.git:ro,z"])
     elif git_indicator.is_file():
         # Git worktree: mount the worktree gitdir and common gitdir read-only
         try:
@@ -180,6 +180,27 @@ def get_git_ro_mounts(project_path):
         except OSError:
             pass
     return mounts
+
+
+def get_nested_git_ro_mounts(project_path, subdir):
+    """Mount the Git metadata of each checkout under project_path/subdir read-only."""
+    parent = project_path / subdir
+    if not parent.is_dir():
+        return []
+    mounts = []
+    for checkout in sorted(parent.iterdir()):
+        if checkout.is_dir():
+            mounts += get_git_ro_mounts(checkout, f"/workspace/{subdir}/{checkout.name}")
+    return mounts
+
+
+def init_aiida_workbench(repo_path, project_dir):
+    """Create or complete an AiiDA workbench on the host (template copy and Git clones)."""
+    script = Path(repo_path) / "aiida" / "init_workbench.py"
+    try:
+        subprocess.run([sys.executable, str(script), str(project_dir)], check=True)
+    except subprocess.CalledProcessError:
+        sys.exit(1)
 
 
 def ensure_git_worktree(repo_path, project_dir):
@@ -243,6 +264,8 @@ Usage examples:
   pi-launch -i /path/to/readonly/data     # Launches mounting a read-only inspect folder
   pi-launch -- --offline                  # Forwards options after -- directly to pi
   pi-launch -i /data1 -i /data2           # Launches mounting multiple inspect folders
+  pi-launch --aiida -p ~/aiida-work       # Launches an AiiDA workbench (created if empty)
+  pi-launch --aiida qe-tests -p ~/aiida-work  # Same, with AiiDA profile 'qe-tests'
         """,
     )
 
@@ -296,6 +319,17 @@ Usage examples:
         help="Enable nested rootless Podman inside the sandbox (mounts /dev/fuse and unmasks /proc).",
     )
 
+    parser.add_argument(
+        "--aiida",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PROFILE",
+        help="Use the project as an AiiDA workbench: create it from the template if empty, clone missing "
+        "repos/ checkouts, and mount their Git metadata read-only. PROFILE selects the AiiDA profile "
+        "(default: the workbench default profile).",
+    )
+
     # Pre-process arguments to separate launcher options from extra Pi options
     # strictly after a mandatory '--' separator.
     raw_args = sys.argv[1:]
@@ -346,8 +380,19 @@ Usage examples:
         )
         sys.exit(1)
 
-    # Ensure project workspace has a git worktree of the config
-    ensure_git_worktree(repo_path, args.project_dir)
+    if args.aiida and not args.aiida.replace("-", "").replace("_", "").isalnum():
+        print(
+            f"Error: invalid AiiDA profile name '{args.aiida}' (letters, digits, '-' and '_' only). "
+            "Use -p/--project-dir for the workbench directory.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    # Ensure the project workspace exists: an AiiDA workbench, or a git worktree of the config
+    if args.aiida is not None:
+        init_aiida_workbench(repo_path, args.project_dir)
+    else:
+        ensure_git_worktree(repo_path, args.project_dir)
     project_path = Path(args.project_dir).resolve()
 
     # Warn if amd64 requested on macOS without active Rosetta support
@@ -459,6 +504,13 @@ Usage examples:
     # Mount Git metadata read-only for live branch/commit inspection without write permissions
     podman_cmd += get_git_ro_mounts(project_path)
 
+    # AiiDA workbench: protect development checkouts and select the AiiDA configuration
+    if args.aiida is not None:
+        podman_cmd += get_nested_git_ro_mounts(project_path, "repos")
+        podman_cmd += ["-e", "AIIDA_PATH=/workspace"]
+        if args.aiida:
+            podman_cmd += ["-e", f"AIIDA_WORKBENCH_PROFILE={args.aiida}"]
+
     # Inject current Git branch or 8-character commit hash if in a repository
     git_ref = get_git_ref(project_path)
     if git_ref:
@@ -518,6 +570,8 @@ Usage examples:
         print("Architecture: amd64 (Rosetta/emulated)")
     if args.nested_containers:
         print("Nested containers: Enabled (/dev/fuse, unmasked /proc)")
+    if args.aiida is not None:
+        print(f"AiiDA workbench: profile '{args.aiida or 'default'}'")
     print(
         f"Run 'just root {container_name}' in another terminal for root shell access."
     )

@@ -26,6 +26,10 @@ pi-sandboxed-config/
 ├── pi-launch             # Python launcher CLI (argparse-based wrapper)
 ├── dotenv.example        # Env configuration template (GCP project, region)
 ├── README.md
+├── aiida/                # AiiDA workbench profile (pi-launch --aiida)
+│   ├── init_workbench.py # Host-side workbench creation and repo cloning
+│   ├── template/         # Pixi project copied into new workbenches
+│   └── stubs/            # Starter packages for repos.json entries without a URL
 └── .pi/                  # The native project configuration directory
     ├── settings.json     # Custom agent settings and model parameters
     ├── SYSTEM.md         # Custom preamble loaded on startup
@@ -160,6 +164,7 @@ pi-launch -p ~/projects/my-new-task
 * `-n`, `--name`: Custom container name. Defaults to `pi-{project_name}` (or `pi-{project_name}-amd64` when using `-a`), auto-incrementing (`-2`, `-3`) if already running.
 * `-i`, `--inspect`: Path to a read-only directory on the host to mount under `/inspect/<basename>` inside the sandbox (can be specified multiple times).
 * `-c`, `--gcp-creds`: Override path to Google Vertex credentials JSON.
+* `--aiida [PROFILE]`: Use the project as an AiiDA workbench instead of a config worktree. See [AiiDA Workbench](#aiida-workbench).
 
 ### What happens behind the scenes:
 1. `pi-launch` checks if your selected directory exists. If not, it creates it.
@@ -244,6 +249,24 @@ just root pi-my-new-task
 # Or directly install a package from the host:
 just root-install pi-my-new-task python3-pip
 ```
+
+### AiiDA Workbench
+`--aiida` sets up a project for AiiDA and Quantum ESPRESSO work with [aiida-mcp](https://github.com/stfc/aiida-mcp) tool development:
+
+```bash
+pi-launch --aiida -p ~/projects/aiida-work            # default AiiDA profile ('workbench')
+pi-launch --aiida qe-tests -p ~/projects/aiida-work   # select or create AiiDA profile 'qe-tests'
+just aiida-init ~/projects/aiida-work                 # create or update without launching
+```
+
+On the host, before the container starts:
+1. An empty or new project directory receives a copy of `aiida/template` (a pixi project with `pixi.toml` at the root) plus `.pi/SYSTEM.md` and the Python skills from this repository. A non-empty directory must already be a workbench.
+2. Each `repos.json` entry missing under `repos/` is cloned with host Git credentials, or created from `aiida/stubs/` when it has no URL. Edit `repos.json` in the workbench to use forks.
+3. The Git metadata of the workbench and of every `repos/*` checkout is mounted read-only. `AIIDA_PATH=/workspace` and the optional `AIIDA_WORKBENCH_PROFILE` are set.
+
+Inside the sandbox, the workbench `.pi/extensions/aiida-workbench.ts` runs `pixi run up` at startup: it installs the pixi environment on first use, creates the AiiDA profile (SQLite storage, ZeroMQ broker), registers the QE codes and SSSP pseudopotentials, clears daemon PID files left by earlier containers, and starts the daemon. `.pi/mcp.json` starts aiida-mcp over stdio; pi activates `codemode` for its tools. All AiiDA data stays in the workbench `.aiida/` directory and persists across sessions. The workbench `AGENTS.md` describes the commands and conventions.
+
+The template lives here while it is small. Template changes apply to new workbenches only; existing workbenches keep their copy.
 
 ### Running Containerized Tests (Nested Podman)
 If your project test suite runs containers (e.g. testcontainers, isolated database fixtures, or Docker-based CI steps), launch the sandbox with `-C`:

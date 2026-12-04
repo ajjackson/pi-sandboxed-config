@@ -1,0 +1,40 @@
+[workspace]
+name = "aiida-workbench"
+description = "Agent workbench for AiiDA, Quantum ESPRESSO and aiida-mcp tool development"
+channels = ["conda-forge"]
+platforms = ["linux-64", "linux-aarch64"]
+
+[activation.env]
+# Keep the AiiDA config, database, file repository, broker queue and scratch
+# directories inside the project, so they persist across sandbox sessions.
+AIIDA_PATH = "$PIXI_PROJECT_ROOT"
+OMP_NUM_THREADS = "1"
+
+[dependencies]
+python = "3.13.*"
+qe = ">=7.4"
+openmpi = "*"
+# PyPI ships PyCifRW as a source distribution; the sandbox has no C compiler.
+pycifrw = "4.4.*"
+pytest = "*"
+ruff = "*"
+
+# AiiDA packages come from PyPI: the conda-forge aiida-core build pins click
+# below the version that mcp requires.
+[pypi-dependencies]
+aiida-core = ">=2.9,<3"
+aiida-quantumespresso = ">=5.1"
+aiida-pseudo = ">=1.7"
+# Development checkouts (see repos.json); edits take effect on MCP server restart.
+aiida-mcp = { path = "repos/aiida-mcp", editable = true }
+aiida-qe-mcp = { path = "repos/aiida-qe-mcp", editable = true }
+
+[tasks]
+setup = { cmd = "python -u scripts/workbench.py setup", description = "Create the AiiDA profile, pw.x code and SSSP pseudopotentials (idempotent)" }
+up = { cmd = "python -u scripts/workbench.py up", description = "Run setup if needed, clear stale daemon state and start the daemon" }
+down = { cmd = "python -u scripts/workbench.py down", description = "Stop the AiiDA daemon" }
+status = { cmd = "verdi status", description = "Show AiiDA profile, storage and daemon status" }
+mcp = { cmd = "aiida-mcp", description = "Run aiida-mcp over stdio (started by pi from .pi/mcp.json)" }
+mcp-http = { cmd = "aiida-mcp --transport streamable-http", description = "Run aiida-mcp over streamable HTTP on port 8000" }
+test = { cmd = "pytest", cwd = "repos/aiida-qe-mcp", description = "Run the aiida-qe-mcp test suite" }
+lint = { cmd = "ruff check repos/aiida-qe-mcp && ruff format --check repos/aiida-qe-mcp", description = "Lint aiida-qe-mcp" }

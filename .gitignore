@@ -12,3 +12,6 @@ __pycache__/
 .env
 *.json
 !settings.json
+# AiiDA workbench template configuration (no secrets)
+!aiida/template/repos.json
+!aiida/template/.pi/mcp.json

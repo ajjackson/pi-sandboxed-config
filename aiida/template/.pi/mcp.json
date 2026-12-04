@@ -1,0 +1,17 @@
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "aiida": {
+      "command": "pixi",
+      "args": ["run", "--quiet", "mcp"],
+      "cwd": ".",
+      "timeout": 120,
+      "description": "Local aiida-mcp development server (stdio): inspect AiiDA processes, nodes and codes, and submit calculations to the workbench profile"
+    },
+    "aiida-http": {
+      "url": "http://127.0.0.1:8000/mcp",
+      "enabled": false,
+      "description": "Independent aiida-mcp server over streamable HTTP, for transport and deployment testing (start with `pixi run mcp-http`)"
+    }
+  }
+}

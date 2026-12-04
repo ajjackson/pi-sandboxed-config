@@ -1,0 +1,15 @@
+{
+  "repos": [
+    {
+      "name": "aiida-mcp",
+      "url": "https://github.com/stfc/aiida-mcp.git",
+      "description": "MCP server for AiiDA. Replace the URL with a fork to develop upstream changes."
+    },
+    {
+      "name": "aiida-qe-mcp",
+      "url": null,
+      "stub": "aiida-qe-mcp",
+      "description": "Quantum ESPRESSO tools for aiida-mcp. Created from a stub until the URL is set."
+    }
+  ]
+}

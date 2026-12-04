@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aiida-qe-mcp"
+version = "0.1.0"
+description = "Quantum ESPRESSO tools for aiida-mcp"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["aiida-mcp", "aiida-quantumespresso>=5.1"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.entry-points."aiida_mcp.plugins"]
+quantumespresso = "aiida_qe_mcp.mcp"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["B", "D", "E", "W", "F", "I", "UP"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]
