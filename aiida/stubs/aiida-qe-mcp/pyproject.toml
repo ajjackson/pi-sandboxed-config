@@ -15,6 +15,7 @@ test = ["pytest"]
 
 [project.entry-points."aiida_mcp.plugins"]
 quantumespresso = "aiida_qe_mcp.mcp"
+aiida_qe_mcp_query = "aiida_qe_mcp.query"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

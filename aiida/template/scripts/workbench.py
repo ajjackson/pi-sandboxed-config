@@ -28,7 +28,7 @@ from aiida.manage.configuration import get_config, reset_config
 DEFAULT_PROFILE = "workbench"
 PROFILE_ENV_VAR = "AIIDA_WORKBENCH_PROFILE"
 COMPUTER_LABEL = "localhost"
-COMPUTER_PREPEND_TEXT = "export OMP_NUM_THREADS=1"
+MPIRUN_ARGS = ["mpirun", "-np", "{tot_num_mpiprocs}"]
 DAEMON_WORKERS = 2
 # Default family of the aiida-quantumespresso protocols (get_builder_from_protocol)
 PSEUDO_FAMILY = "SSSP/1.3/PBEsol/efficiency"
@@ -68,22 +68,19 @@ def ensure_profile(profile_name: str) -> None:
 
 
 def ensure_computer(computer: orm.Computer) -> None:
-    """Point the computer at the MPI launcher and thread settings of the pixi environment.
+    """Launch MPI jobs through ``pixi run`` so they run in the pixi environment.
 
-    Job scripts run in a login shell, which does not inherit the pixi environment,
-    so ``mpirun`` needs an absolute path and environment settings go in the prepend text.
+    Job scripts run in a login shell, which does not inherit the pixi environment.
+    ``pixi run --as-is`` (no install or lock update) activates it for ``mpirun`` and
+    the MPI processes, including the ``[activation.env]`` settings of ``pixi.toml``.
+    The QE calcjobs default to ``withmpi=True``; a serial job (``withmpi=False``)
+    runs the executable by its absolute path without the activation settings.
     """
-    mpirun = shutil.which("mpirun")
-    if mpirun is None:
-        print("Warning: mpirun not found on PATH; leaving the computer MPI command unchanged")
-        return
-    mpirun_command = [mpirun, "-np", "{tot_num_mpiprocs}"]
+    manifest = Path(os.environ["PIXI_PROJECT_ROOT"]) / "pixi.toml"
+    mpirun_command = ["pixi", "run", "--as-is", "--manifest-path", str(manifest), *MPIRUN_ARGS]
     if computer.get_mpirun_command() != mpirun_command:
         computer.set_mpirun_command(mpirun_command)
         print(f"Set MPI command of '{computer.label}' to {' '.join(mpirun_command)}")
-    if computer.get_prepend_text() != COMPUTER_PREPEND_TEXT:
-        computer.set_prepend_text(COMPUTER_PREPEND_TEXT)
-        print(f"Set prepend text of '{computer.label}'")
 
 
 def ensure_codes(computer: orm.Computer) -> None:
