@@ -29,7 +29,12 @@ This file contains critical context about your runtime environment, persistence 
 * **Active Container Name**: The active container name typically follows the pattern `pi-{project-directory-name}` (e.g., `pi-sort-out-models`).
 * **Nested Containers / Unit Tests**: Rootless Podman is installed inside the sandbox. When the sandbox is launched with `pi-launch -C` (or `--nested-containers`), `/dev/fuse` is mounted and `/proc` is unmasked, enabling nested container execution (e.g. `podman run --rm alpine uname -a` or containerized test suites). If `podman` fails with `/dev/fuse: No such file or directory` or `mount proc to proc: Operation not permitted`, instruct the user to relaunch the sandbox from the host with `pi-launch -C`. If `podman` fails with `newuidmap: write to uid_map failed: Operation not permitted`, verify subordinate UID mappings (`pi:1001:64535` in `Containerfile` or expanded host subuids).
 
-### 4. Git Worktree Isolation & Credentials
+### 4. Marimo Notebooks
+* **Write the file first**: create the notebook `.py` file before calling `marimo_start`. The tool starts the server for an existing file.
+* **Do not edit an open notebook**: once a notebook is open, change it through `marimo_execute` (code mode), not by editing the `.py` file.
+* **Always give the full URL**: after `marimo_start` or `marimo_connect`, state the full URL from the tool result (including `access_token`) in your text reply. The user may not see tool output.
+
+### 5. Git Worktree Isolation & Credentials
 * **Read-Only Git Metadata**: `pi-launch` automatically resolves and volume-mounts Git metadata directories read-only (`:ro,z`). For standard repositories, `.git` is mounted read-only. For Git worktrees (created via `git worktree add --detach`), both the worktree git directory and common repository directory are mounted read-only at their host paths.
 * **Inspect Commands Available**: Read-only Git commands (such as `git status`, `git diff`, `git log`, and inspecting `HEAD`) work inside the container without errors.
 * **No Write Access or Credentials**: The container has **zero write permission** to Git history. Commands modifying Git state (such as `git commit`, `git add`, `git push`, `git checkout -b`) will fail with `Read-only file system`. No Git credentials, SSH keys, or write tokens are mounted into the container.

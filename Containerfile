@@ -126,8 +126,21 @@ RUN npm install -g @lhl/pi-vertex@1.1.9 && \
     find /home/pi/.npm-global/lib/node_modules -name "*.map" -type f -delete && \
     find /home/pi/.npm-global/lib/node_modules -mindepth 3 -type d \( -name "test" -o -name "tests" -o -name "__tests__" -o -name "examples" \) -exec rm -rf {} + 2>/dev/null || true
 
+# Install koaning/pi-marimo at a pinned commit with the container ports patch.
+# The package has no runtime dependencies, so no npm install is needed here.
+# marimo itself is not installed: the extension runs `uvx marimo@latest` on first use.
+# `patch --fuzz=0` makes the build fail if the patch no longer applies to the pinned commit.
+# The patch is copied here separately because the pi-vertex step above removes /home/pi/.patches.
+COPY --chown=pi:pi patches/pi-marimo-container-ports.patch /home/pi/pi-marimo-container-ports.patch
+RUN PI_MARIMO_SHA=7dcb9f65ae7841e00802fa0fce01c24c64b1b3e1 \
+ && MARIMO_DIR=/home/pi/.pi/agent/extensions/pi-marimo \
+ && git clone --quiet https://github.com/koaning/pi-marimo.git "$MARIMO_DIR" \
+ && git -C "$MARIMO_DIR" -c advice.detachedHead=false checkout --quiet "$PI_MARIMO_SHA" \
+ && patch -p1 --fuzz=0 -d "$MARIMO_DIR" < /home/pi/pi-marimo-container-ports.patch \
+ && rm -rf "$MARIMO_DIR/.git" "$MARIMO_DIR/node_modules" /home/pi/pi-marimo-container-ports.patch
+
 # Configure global settings with pre-installed packages and defaults
-RUN echo '{"defaultProvider":"google-vertex","defaultModel":"gemini-3.8-flash","packages":["npm:pi-blackhole","npm:pi-openspec-status","npm:pi-web-access","npm:@twogiants/pi-anthropic-vertex","local:/home/pi/.pi/agent/extensions/pi-vertex-filter","local:/home/pi/.pi/agent/extensions/container-info","local:/home/pi/.pi/agent/extensions/openspec-autocomplete"]}' > /home/pi/.pi/agent/settings.json
+RUN echo '{"defaultProvider":"google-vertex","defaultModel":"gemini-3.8-flash","packages":["npm:pi-blackhole","npm:pi-openspec-status","npm:pi-web-access","npm:@twogiants/pi-anthropic-vertex","local:/home/pi/.pi/agent/extensions/pi-vertex-filter","local:/home/pi/.pi/agent/extensions/container-info","local:/home/pi/.pi/agent/extensions/openspec-autocomplete","local:/home/pi/.pi/agent/extensions/pi-marimo"]}' > /home/pi/.pi/agent/settings.json
 
 # Create fake api_key for benefit of extensions that don't know about GCP authentication:
 # (pi recognises this sentinel and will fall back to appropriate system)
