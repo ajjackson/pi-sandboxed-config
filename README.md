@@ -160,8 +160,10 @@ pi-launch -p ~/projects/my-new-task
 * `-n`, `--name`: Custom container name. Defaults to `pi-{project_name}` (or `pi-{project_name}-amd64` when using `-a`), auto-incrementing (`-2`, `-3`) if already running.
 * `-i`, `--inspect`: Path to a read-only directory on the host to mount under `/inspect/<basename>` inside the sandbox (can be specified multiple times).
 * `-c`, `--gcp-creds`: Override path to Google Vertex credentials JSON.
-* `--port SPEC`: Publish a port on the host loopback address (`127.0.0.1`). `SPEC` is `N` (single port), `N-M` (inclusive range) or `HOST:CONTAINER` (mapping). Can be specified multiple times. When given, only these ports are published. See [Serving Web Apps from the Sandbox](#serving-web-apps-from-the-sandbox).
-* `--no-ports`: Publish no ports and set no `PI_PORTS`, `PI_PORT_MAP` or `PI_VIS_BIND` variables. Cannot be combined with `--port`.
+* `--port SPEC`: Publish a port. `SPEC` is `N` (single port), `N-M` (inclusive range), `HOST:CONTAINER` (mapping) or `ADDR:HOST:CONTAINER` (mapping on one IPv4 host address). Without an address the port uses `127.0.0.1`, or `0.0.0.0` with `--public`. Can be specified multiple times. When given, only these ports are published. See [Serving Web Apps from the Sandbox](#serving-web-apps-from-the-sandbox).
+* `--public`: Publish ports without an explicit address on `0.0.0.0`, so they are reachable from the network. Ports given as `ADDR:HOST:CONTAINER` keep their address. Cannot be combined with `--no-ports`.
+* `--public-host HOST`: Host name or IPv4 address to add as a link for ports on `0.0.0.0`. It is listed first, before `127.0.0.1` and this host's interface addresses. Requires at least one public port.
+* `--no-ports`: Publish no ports and set no `PI_PORTS`, `PI_PORT_MAP`, `PI_PORT_HOSTS` or `PI_VIS_BIND` variables. Cannot be combined with `--port` or `--public`.
 
 ### What happens behind the scenes:
 1. `pi-launch` checks if your selected directory exists. If not, it creates it.
@@ -279,26 +281,31 @@ git commit -m "feat: add my new skill discovered during sandbox run"
 ### Serving Web Apps from the Sandbox
 Servers started inside the sandbox are reachable from a browser on the host through published ports.
 
-* **Defaults:** without `--port`, `pi-launch` publishes three host ports in the range `8800-8999`, each with the same number inside the container (for example `http://127.0.0.1:8942`). The choice is stable for a project path while those ports are free, and parallel sandboxes for different projects avoid ports already in use. The banner lists the URLs.
+* **Defaults:** without `--port`, `pi-launch` publishes three host ports in the range `8800-8999`, each with the same number inside the container (for example `http://127.0.0.1:8942`, or `http://<public host>:8942` with `--public`). The choice is stable for a project path while those ports are free, and parallel sandboxes for different projects avoid ports already in use. The banner lists the URLs.
 * **Explicit ports:** `pi-launch --port 8801 --port 9000-9002 --port 18801:8801` publishes exactly those ports. `HOST:CONTAINER` maps a host port to a different container port. An explicit host port that is already in use stops the launch with an error. Defaults are not added.
-* **Loopback only:** ports are published on `127.0.0.1` and never on other host interfaces. Use `--no-ports` to publish nothing.
+* **Loopback by default:** ports are published on `127.0.0.1` and not on other host interfaces unless you pass `--public` or an explicit address. Use `--no-ports` to publish nothing.
+* **Public ports:** `pi-launch --public --port 8888` publishes only port 8888, on all host interfaces. `pi-launch --public` publishes the three default ports the same way. The banner lists one link per host for each public port: `--public-host` if given, then `127.0.0.1` (reachable through an SSH tunnel), then each address of the host's network interfaces, primary route first. Pick the one your browser can reach. Add an address that is not listed, such as a VPN or NAT address, with `--public-host HOST`.
+* **Mixed exposure:** `pi-launch --public --port 8801 --port 127.0.0.1:8802:8802 --port 10.0.0.5:8803:8803` publishes 8801 on all interfaces, 8802 on loopback only and 8803 on one address. Address prefixes apply to single ports, not to ranges.
+* **Exposure warning:** the banner warns whenever a port is reachable from the network. Public ports rely on each server's own access control (for marimo, the access token in its URL).
 * **Inside the container:** the launcher sets these variables so the agent and tools can discover the ports:
   * `PI_PORTS`: comma-separated container-side ports (for example `8942,8943,8944`).
   * `PI_PORT_MAP`: comma-separated `HOST:CONTAINER` pairs for mapped ports only (for example `18801:8801`). Not set when every host port equals its container port.
+  * `PI_PORT_HOSTS`: comma-separated `CONTAINER:HOST` entries, one per link host, for ports not on `127.0.0.1` (for example `8801:vm.example.org,8801:127.0.0.1`). Not set when every port is on loopback.
   * `PI_VIS_BIND`: the address servers must bind to, `0.0.0.0`.
 * **Bind convention:** a server inside the sandbox must listen on `0.0.0.0` (not `127.0.0.1`) so that Podman can forward traffic to it. Only the host side is restricted to loopback.
-* **Remote sandboxes:** when the sandbox runs on another machine, forward the ports over SSH from your laptop and keep the same URLs:
+* **Remote sandboxes:** the preferred option keeps ports on loopback on the remote machine and forwards them over SSH from your laptop. Nothing is exposed to the network:
   ```bash
   ssh -L 8942:127.0.0.1:8942 -L 8943:127.0.0.1:8943 -L 8944:127.0.0.1:8944 user@remote-host
   ```
   Then open `http://127.0.0.1:8942` locally. Use the ports shown in the remote banner or `PI_PORTS`.
-* **Access control:** any local user on the host can connect to a published loopback port. Tools that serve content must require their own token.
+* **Access control:** any local user on the host can connect to a published loopback port. Anything that can reach a public port can connect to it. Tools that serve content must require their own token.
+* **Public option on a remote VM:** `pi-launch --public` on the VM makes the ports reachable from your laptop without SSH forwarding. Check that the VM firewall or cloud security group allows the ports, and use `ss -ltn` on the VM to confirm the listener is on `0.0.0.0`.
 
 ### Marimo Notebooks
 The image includes [koaning/pi-marimo](https://github.com/koaning/pi-marimo) as a Pi package, so the agent can create a marimo notebook, run it, and work in it with you. You watch and interact in a browser on the host.
 
 * **Pinned version:** the extension is cloned at commit `7dcb9f65ae7841e00802fa0fce01c24c64b1b3e1` (0.1.1) during the image build. The build fails if the patch does not apply to that commit.
-* **Local patch:** `patches/pi-marimo-container-ports.patch` makes servers started by the extension bind to `PI_VIS_BIND`, run headless, use a port from `PI_PORTS` (one per running notebook), and report URLs on `127.0.0.1` using `PI_PORT_MAP`. It does not open a browser inside the sandbox. Without `PI_PORTS` the extension behaves as upstream.
+* **Local patch:** `patches/pi-marimo-container-ports.patch` makes servers started by the extension bind to `PI_VIS_BIND`, run headless, use a port from `PI_PORTS` (one per running notebook), and report URLs using the host from `PI_PORT_HOSTS` (default `127.0.0.1`) and the host port from `PI_PORT_MAP`. It does not open a browser inside the sandbox. Without `PI_PORTS` the extension behaves as upstream.
 * **marimo is not in the image:** the extension runs `uvx marimo@latest`. marimo is downloaded on the first marimo call in a container, not during the image build or container start-up. A session that never uses marimo downloads nothing. The download is lost when the container exits, so the first marimo call in each new container is slower.
 * **Workflow:**
   1. The agent writes the notebook file (for example `analysis.py`).

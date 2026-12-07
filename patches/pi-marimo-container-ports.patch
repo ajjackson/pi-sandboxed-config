@@ -1,26 +1,35 @@
-From 2c68d3046614a8747c4fe4b1c5db900e1e3ed169 Mon Sep 17 00:00:00 2001
+From 256d91954f6a2494c1d82049064587d4e65832a1 Mon Sep 17 00:00:00 2001
 From: pi <pi@localhost>
 Date: Mon, 7 Dec 2026 17:07:47 +0000
 Subject: [PATCH] Publish marimo servers on PI_PORTS: headless, port choice,
  host URLs
 
 ---
- extensions/index.ts       |  8 ++--
- src/marimo.ts             | 15 +++++++
- src/ports.ts              | 63 +++++++++++++++++++++++++++
- src/server.ts             | 52 ++++++++++++++++++----
- test/external-url.test.ts | 29 ++++++++++++
- test/ports.test.ts        | 92 +++++++++++++++++++++++++++++++++++++++
- 6 files changed, 248 insertions(+), 11 deletions(-)
+ extensions/index.ts       |  19 ++++---
+ src/marimo.ts             |  44 ++++++++++++---
+ src/ports.ts              |  84 ++++++++++++++++++++++++++++
+ src/server.ts             |  71 +++++++++++++++++++-----
+ test/external-url.test.ts |  74 +++++++++++++++++++++++++
+ test/marimo.test.ts       |  13 +++--
+ test/ports.test.ts        | 113 ++++++++++++++++++++++++++++++++++++++
+ 7 files changed, 381 insertions(+), 37 deletions(-)
  create mode 100644 src/ports.ts
  create mode 100644 test/external-url.test.ts
  create mode 100644 test/ports.test.ts
 
 diff --git a/extensions/index.ts b/extensions/index.ts
-index 0789f5a..2433aae 100644
+index 0789f5a..eb0b472 100644
 --- a/extensions/index.ts
 +++ b/extensions/index.ts
-@@ -15,6 +15,7 @@ import {
+@@ -6,6 +6,7 @@ import { basename, resolve } from "node:path";
+ import { type Notebook, formatExecuteResult, promptSection, startResultText, tellUserNote } from "../src/marimo.ts";
+ import {
+ 	browserUrl,
++	browserUrls,
+ 	executeInNotebook,
+ 	listNotebooks,
+ 	openBrowser,
+@@ -15,6 +16,7 @@ import {
  	stopServer,
  } from "../src/server.ts";
  import { attach, openViaHost } from "../src/attach.ts";
@@ -28,7 +37,7 @@ index 0789f5a..2433aae 100644
  import { showMascotHeader } from "./mascot.ts";
  
  const ENTRY_TYPE = "pi-marimo";
-@@ -150,7 +151,8 @@ export default function (pi: ExtensionAPI) {
+@@ -150,7 +152,8 @@ export default function (pi: ExtensionAPI) {
  
  	function reopenBrowser(notebook: Notebook) {
  		void openViaHost(notebook).then((url) => {
@@ -38,7 +47,32 @@ index 0789f5a..2433aae 100644
  		});
  	}
  
-@@ -329,7 +331,7 @@ export default function (pi: ExtensionAPI) {
+@@ -242,10 +245,10 @@ export default function (pi: ExtensionAPI) {
+ 			const { notebook, started, seeded } = await open(params.path, signal, (message) =>
+ 				onUpdate?.({ content: text(message), details: undefined }),
+ 			);
+-			const url = browserUrl(notebook);
++			const urls = browserUrls(notebook);
+ 			return {
+-				content: text(startResultText({ notebook, url, started, seeded })),
+-				details: { notebook, url, started, seeded },
++				content: text(startResultText({ notebook, urls, started, seeded })),
++				details: { notebook, urls, started, seeded },
+ 			};
+ 		},
+ 	});
+@@ -262,8 +265,8 @@ export default function (pi: ExtensionAPI) {
+ 			const notebook = (await listNotebooks({ signal })).find((n) => n.id === params.notebook);
+ 			if (!notebook) throw new Error(`No running notebook with id ${params.notebook}. Use marimo_list.`);
+ 			pair(notebook);
+-			const url = browserUrl(notebook);
+-			return { content: text(`Paired with ${notebook.path} (${url}).\n\n${tellUserNote(url)}`), details: { notebook, url } };
++			const urls = browserUrls(notebook);
++			return { content: text(`Paired with ${notebook.path} (${urls.join(", ")}).\n\n${tellUserNote(urls)}`), details: { notebook, urls } };
+ 		},
+ 	});
+ 
+@@ -329,7 +332,7 @@ export default function (pi: ExtensionAPI) {
  						reopenBrowser(paired);
  						notify(`Opening ${notebookLabel(paired)}`);
  					} else {
@@ -47,7 +81,7 @@ index 0789f5a..2433aae 100644
  						notify(`Restarted and paired with ${notebookLabel(notebook)}`);
  					}
  				} catch (error) {
-@@ -375,7 +377,7 @@ export default function (pi: ExtensionAPI) {
+@@ -375,7 +378,7 @@ export default function (pi: ExtensionAPI) {
  			}
  
  			try {
@@ -57,33 +91,77 @@ index 0789f5a..2433aae 100644
  			} catch (error) {
  				fail(error);
 diff --git a/src/marimo.ts b/src/marimo.ts
-index 8e5e07c..f510f12 100644
+index 8e5e07c..c76dced 100644
 --- a/src/marimo.ts
 +++ b/src/marimo.ts
 @@ -4,6 +4,7 @@
   */
  import { realpathSync } from "node:fs";
  import { basename, dirname, join, resolve } from "node:path";
-+import { portMap, publishedPorts } from "./ports.ts";
++import { portHosts, portMap, publishedPorts } from "./ports.ts";
  
  /** Every marimo invocation goes through `uvx marimo@latest`. */
  export const MARIMO_COMMAND = "uvx";
-@@ -158,6 +159,20 @@ async with cm.get_context() as ctx:
+@@ -119,22 +120,26 @@ export function promptSection(notebook: Notebook | undefined): string {
+ 	return lines.join("\n");
+ }
+ 
+-/** Sentence asking the agent to repeat the URL in its reply, for clients that hide tool output. */
+-export function tellUserNote(url: string): string {
+-	return `Tell the user in your reply that the notebook is running at ${url}. Give the full URL in text, not only in a tool call: some clients (e.g. over ACP) don't show tool output.`;
++/**
++ * Sentence asking the agent to repeat the URLs in its reply, for clients that hide tool
++ * output. Several URLs are listed because the one that works depends on the user's network.
++ */
++export function tellUserNote(urls: string[]): string {
++	return `Tell the user in your reply that the notebook is running. Give the full URLs in text, not only in a tool call: some clients (e.g. over ACP) don't show tool output. Any of these may work, depending on the user's network: ${urls.join(", ")}`;
+ }
+ 
+-/** Text `marimo_start` returns to the model. `url` is the full (login) URL. */
+-export function startResultText(options: { notebook: Notebook; url: string; started: boolean; seeded: boolean }): string {
+-	const { notebook, url, started, seeded } = options;
++/** Text `marimo_start` returns to the model. `urls` are the full (login) URLs, preferred first. */
++export function startResultText(options: { notebook: Notebook; urls: string[]; started: boolean; seeded: boolean }): string {
++	const { notebook, urls, started, seeded } = options;
+ 	const lines = [
+ 		`${started ? "Started" : "Already running"}: ${notebook.path}`,
+ 		`notebook id: ${notebook.id}`,
+-		`url: ${url}`,
++		"urls:",
++		...urls.map((url) => `  ${url}`),
+ 		"Paired; marimo_execute now targets it.",
+ 	];
+ 	if (seeded) lines.push("The notebook was empty, so its first cell now has `import marimo as mo` (already run).");
+-	lines.push("", tellUserNote(url));
++	lines.push("", tellUserNote(urls));
+ 	return lines.join("\n");
+ }
+ 
+@@ -158,6 +163,29 @@ async with cm.get_context() as ctx:
          print("seeded")
  `;
  
 +/**
-+ * URL the user's host browser can use for a server URL printed inside the container:
-+ * host 127.0.0.1, and the host port from PI_PORT_MAP when one is mapped. Returns the
-+ * URL unchanged when PI_PORTS is not set.
++ * URLs the user's host browser can use for a server URL printed inside the container: one
++ * per host from PI_PORT_HOSTS for that port (127.0.0.1 when none is listed), with the host
++ * port from PI_PORT_MAP when one is mapped. Returns [url] unchanged when PI_PORTS is not set.
 + */
++export function externalUrls(url: string, env: Record<string, string | undefined> = process.env): string[] {
++	if (!publishedPorts(env)) return [url];
++	const containerPort = Number(new URL(url).port);
++	const hostPort = portMap(env).get(containerPort);
++	const hosts = portHosts(env).get(containerPort) ?? ["127.0.0.1"];
++	return hosts.map((host) => {
++		const u = new URL(url);
++		u.hostname = host;
++		if (hostPort !== undefined) u.port = String(hostPort);
++		return u.toString();
++	});
++}
++
++/** The preferred external URL (the first of externalUrls). */
 +export function externalUrl(url: string, env: Record<string, string | undefined> = process.env): string {
-+	if (!publishedPorts(env)) return url;
-+	const u = new URL(url);
-+	const hostPort = portMap(env).get(Number(u.port));
-+	u.hostname = "127.0.0.1";
-+	if (hostPort !== undefined) u.port = String(hostPort);
-+	return u.toString();
++	return externalUrls(url, env)[0];
 +}
 +
  /** Add marimo's `access_token` query parameter to a server URL. */
@@ -91,14 +169,14 @@ index 8e5e07c..f510f12 100644
  	const u = new URL(url);
 diff --git a/src/ports.ts b/src/ports.ts
 new file mode 100644
-index 0000000..1a59bf9
+index 0000000..56c194d
 --- /dev/null
 +++ b/src/ports.ts
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,84 @@
 +/**
 + * Container port selection for marimo servers started by the extension.
 + * Driven by the environment that pi-launch sets (PI_PORTS, PI_PORT_MAP,
-+ * PI_VIS_BIND). Without PI_PORTS, nothing here changes upstream behaviour.
++ * PI_PORT_HOSTS, PI_VIS_BIND). Without PI_PORTS, nothing here changes upstream behaviour.
 + */
 +import { createServer } from "node:net";
 +
@@ -132,6 +210,27 @@ index 0000000..1a59bf9
 +}
 +
 +/**
++ * Container port → link hosts, from PI_PORT_HOSTS (`CONTAINER:HOST,...`). A port can list
++ * several hosts; they keep their order, and the first is preferred. Ports that are not
++ * listed are absent (reachable on 127.0.0.1 only).
++ */
++export function portHosts(env: Env = process.env): Map<number, string[]> {
++	const map = new Map<number, string[]>();
++	for (const entry of (env.PI_PORT_HOSTS ?? "").split(",")) {
++		const trimmed = entry.trim();
++		const separator = trimmed.indexOf(":");
++		if (separator < 0) continue;
++		const container = Number(trimmed.slice(0, separator));
++		const host = trimmed.slice(separator + 1).trim();
++		if (!Number.isInteger(container) || container <= 0 || container > 65535 || !host) continue;
++		const hosts = map.get(container) ?? [];
++		if (!hosts.includes(host)) hosts.push(host);
++		map.set(container, hosts);
++	}
++	return map;
++}
++
++/**
 + * First port in `ports` that is not in `taken` and that `isFree` accepts.
 + * Throws when every port is used, so the caller can report exhaustion.
 + */
@@ -159,14 +258,14 @@ index 0000000..1a59bf9
 +	});
 +}
 diff --git a/src/server.ts b/src/server.ts
-index 8aac225..58dcd83 100644
+index 8aac225..b8b49ba 100644
 --- a/src/server.ts
 +++ b/src/server.ts
 @@ -13,6 +13,7 @@ import {
  	type ExecuteResult,
  	SEED_CODE,
  	canonicalPath,
-+	externalUrl,
++	externalUrls,
  	findNotebookByPath,
  	marimoArgs,
  	parseExecuteResult,
@@ -255,16 +354,17 @@ index 8aac225..58dcd83 100644
  }
  
 -/** The login URL the server printed, once it has printed it. */
-+/** The login URL the server printed, once it has printed it, as the user's host browser should open it. */
- export function serverUrl(server: OwnedServer): string | undefined {
+-export function serverUrl(server: OwnedServer): string | undefined {
++/** The login URLs the server printed, once it has printed one, as the user's host browser should open them. */
++export function serverUrls(server: OwnedServer): string[] | undefined {
  	try {
 -		return parseServerUrl(readFileSync(server.logPath, "utf8"));
 +		const url = parseServerUrl(readFileSync(server.logPath, "utf8"));
-+		return url && externalUrl(url);
++		return url ? externalUrls(url) : undefined;
  	} catch {
  		return undefined;
  	}
-@@ -210,7 +245,7 @@ export async function openNotebook(path: string, options: OpenOptions = {}): Pro
+@@ -210,25 +245,25 @@ export async function openNotebook(path: string, options: OpenOptions = {}): Pro
  	const existing = findNotebookByPath(await listNotebooks({ signal: options.signal }), abs);
  	if (existing) return { notebook: existing, started: false };
  
@@ -273,31 +373,61 @@ index 8aac225..58dcd83 100644
  	options.onProgress?.(`Starting marimo for ${basename(abs)} — it will open in your browser…`);
  
  	const deadline = Date.now() + (options.timeoutMs ?? 120_000);
-@@ -263,13 +298,14 @@ export async function seedNotebook(notebookId: string, options: RunOptions = {})
+-	let url: string | undefined;
++	let urls: string[] | undefined;
+ 	while (Date.now() < deadline) {
+ 		if (options.signal?.aborted) throw new Error("Aborted while waiting for marimo");
+ 		if (server.exited) {
+ 			throw new Error(`marimo exited before the notebook opened. Log (${server.logPath}):\n${logTail(server)}`);
+ 		}
+-		// Show the login URL as soon as marimo prints it, for when no browser opens (SSH, containers).
+-		if (!url && (url = serverUrl(server))) {
+-			options.onProgress?.(`Waiting for ${basename(abs)} to open in your browser. If it didn't, open ${url}`);
++		// Show the login URLs as soon as marimo prints them, for when no browser opens (SSH, containers).
++		if (!urls && (urls = serverUrls(server))) {
++			options.onProgress?.(`Waiting for ${basename(abs)} to open in your browser. If it didn't, open ${urls.join(" or ")}`);
+ 		}
+ 		const found = findNotebookByPath(await listNotebooks({ signal: options.signal }), abs);
+ 		if (found) return { notebook: found, started: true };
+ 		await sleep(1000);
+ 	}
+-	const visit = url ? ` Open ${url} in a browser, then try again.` : "";
++	const visit = urls ? ` Open ${urls.join(" or ")} in a browser, then try again.` : "";
+ 	throw new Error(
+ 		`Timed out waiting for ${basename(abs)} to open. marimo only becomes pairable once the notebook is open in a browser.${visit} Log (${server.logPath}):\n${logTail(server)}`,
+ 	);
+@@ -262,14 +297,20 @@ export async function seedNotebook(notebookId: string, options: RunOptions = {})
+  * when it started that server (in this or another pi process). For servers pi
   * did not start, returns the bare URL and marimo asks for the token.
   */
- export function browserUrl(notebook: Notebook): string {
-+	const url = externalUrl(notebook.url);
+-export function browserUrl(notebook: Notebook): string {
++export function browserUrls(notebook: Notebook): string[] {
++	const urls = externalUrls(notebook.url);
  	try {
  		const token = readFileSync(tokenFile(canonicalPath(notebook.path)), "utf8").trim();
 -		if (token) return withToken(notebook.url, token);
-+		if (token) return withToken(url, token);
++		if (token) return urls.map((url) => withToken(url, token));
  	} catch {
  		// no token recorded
  	}
 -	return notebook.url;
-+	return url;
++	return urls;
++}
++
++/** The preferred URL from browserUrls. */
++export function browserUrl(notebook: Notebook): string {
++	return browserUrls(notebook)[0];
  }
  
  /** Open a URL in the user's default browser. */
 diff --git a/test/external-url.test.ts b/test/external-url.test.ts
 new file mode 100644
-index 0000000..ddb32f8
+index 0000000..be4a790
 --- /dev/null
 +++ b/test/external-url.test.ts
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,74 @@
 +import { describe, expect, it } from "vitest";
-+import { externalUrl, withToken } from "../src/marimo.ts";
++import { externalUrl, externalUrls, withToken } from "../src/marimo.ts";
 +
 +describe("externalUrl", () => {
 +	it("leaves the URL unchanged when PI_PORTS is unset", () => {
@@ -320,20 +450,95 @@ index 0000000..ddb32f8
 +		);
 +	});
 +
++	it("uses the host from PI_PORT_HOSTS for a public port", () => {
++		expect(externalUrl("http://0.0.0.0:8801", { PI_PORTS: "8801", PI_PORT_HOSTS: "8801:vm.example.org" })).toBe(
++			"http://vm.example.org:8801/",
++		);
++	});
++
++	it("combines the PI_PORT_HOSTS host with the mapped host port", () => {
++		expect(
++			externalUrl("http://0.0.0.0:8801", { PI_PORTS: "8801", PI_PORT_MAP: "18801:8801", PI_PORT_HOSTS: "8801:10.0.0.5" }),
++		).toBe("http://10.0.0.5:18801/");
++	});
++
++	it("falls back to 127.0.0.1 for a port not listed in PI_PORT_HOSTS", () => {
++		expect(
++			externalUrl("http://0.0.0.0:8802/", { PI_PORTS: "8801,8802", PI_PORT_HOSTS: "8801:vm.example.org" }),
++		).toBe("http://127.0.0.1:8802/");
++	});
++
 +	it("keeps the access token when combined with withToken", () => {
 +		const url = withToken(externalUrl("http://0.0.0.0:8801", { PI_PORTS: "8801", PI_PORT_MAP: "18801:8801" }), "tok-123");
 +		expect(url).toBe("http://127.0.0.1:18801/?access_token=tok-123");
 +	});
 +});
++
++describe("externalUrls", () => {
++	it("returns the URL unchanged when PI_PORTS is unset", () => {
++		expect(externalUrls("http://0.0.0.0:8801/", {})).toEqual(["http://0.0.0.0:8801/"]);
++	});
++
++	it("returns one URL per listed host, preferred first", () => {
++		expect(
++			externalUrls("http://0.0.0.0:8801", {
++				PI_PORTS: "8801",
++				PI_PORT_MAP: "18801:8801",
++				PI_PORT_HOSTS: "8801:192.168.0.240,8801:127.0.0.1",
++			}),
++		).toEqual(["http://192.168.0.240:18801/", "http://127.0.0.1:18801/"]);
++	});
++
++	it("falls back to 127.0.0.1 when the port is not listed", () => {
++		expect(externalUrls("http://0.0.0.0:8802", { PI_PORTS: "8801,8802", PI_PORT_HOSTS: "8801:vm.example.org" })).toEqual([
++			"http://127.0.0.1:8802/",
++		]);
++	});
++
++	it("externalUrl is the first of externalUrls", () => {
++		const env = { PI_PORTS: "8801", PI_PORT_HOSTS: "8801:192.168.0.240,8801:127.0.0.1" };
++		expect(externalUrl("http://0.0.0.0:8801", env)).toBe("http://192.168.0.240:8801/");
++	});
++});
+diff --git a/test/marimo.test.ts b/test/marimo.test.ts
+index 9acd337..04e8b5a 100644
+--- a/test/marimo.test.ts
++++ b/test/marimo.test.ts
+@@ -123,18 +123,19 @@ describe("promptSection", () => {
+ 
+ describe("startResultText", () => {
+ 	const nb: Notebook = { id: "nb-a", name: "a", path: "/work/a.py", url: "http://127.0.0.1:2718", status: "running" };
+-	const url = "http://127.0.0.1:2718/?access_token=tok";
++	const urls = ["http://vm.example.org:2718/?access_token=tok", "http://127.0.0.1:2718/?access_token=tok"];
+ 
+-	it("gives the full URL and asks the agent to repeat it", () => {
+-		const out = startResultText({ notebook: nb, url, started: true, seeded: false });
+-		expect(out).toContain(`url: ${url}`);
+-		expect(out).toContain(`the notebook is running at ${url}`);
++	it("lists every full URL, in order, and asks the agent to repeat them", () => {
++		const out = startResultText({ notebook: nb, urls, started: true, seeded: false });
++		expect(out).toContain(`urls:\n  ${urls[0]}\n  ${urls[1]}`);
++		expect(out).toContain(`Give the full URLs in text`);
++		expect(out).toContain(`may work, depending on the user's network: ${urls.join(", ")}`);
+ 		expect(out.startsWith("Started: /work/a.py")).toBe(true);
+ 		expect(out).not.toContain("import marimo as mo");
+ 	});
+ 
+ 	it("says when the notebook was already running, and when it was seeded", () => {
+-		const out = startResultText({ notebook: nb, url, started: false, seeded: true });
++		const out = startResultText({ notebook: nb, urls, started: false, seeded: true });
+ 		expect(out.startsWith("Already running: /work/a.py")).toBe(true);
+ 		expect(out).toContain("import marimo as mo");
+ 	});
 diff --git a/test/ports.test.ts b/test/ports.test.ts
 new file mode 100644
-index 0000000..a7362a8
+index 0000000..fc2d5e2
 --- /dev/null
 +++ b/test/ports.test.ts
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,113 @@
 +import { createServer, type Server } from "node:net";
 +import { afterEach, describe, expect, it, vi } from "vitest";
-+import { bindAddress, choosePort, isPortFree, portMap, publishedPorts } from "../src/ports.ts";
++import { bindAddress, choosePort, isPortFree, portHosts, portMap, publishedPorts } from "../src/ports.ts";
 +
 +describe("publishedPorts", () => {
 +	it("is undefined when PI_PORTS is unset or blank (upstream behaviour)", () => {
@@ -357,6 +562,27 @@ index 0000000..a7362a8
 +
 +	it("uses PI_VIS_BIND when set", () => {
 +		expect(bindAddress({ PI_VIS_BIND: "127.0.0.1" })).toBe("127.0.0.1");
++	});
++});
++
++describe("portHosts", () => {
++	it("is empty when PI_PORT_HOSTS is unset", () => {
++		expect(portHosts({}).size).toBe(0);
++	});
++
++	it("maps container port to link host", () => {
++		expect(portHosts({ PI_PORT_HOSTS: "8801:vm.example.org,8803:10.0.0.5" }).get(8803)).toEqual(["10.0.0.5"]);
++		expect(portHosts({ PI_PORT_HOSTS: "8801:vm.example.org" }).get(8801)).toEqual(["vm.example.org"]);
++	});
++
++	it("keeps every host listed for a port, in order, without duplicates", () => {
++		const map = portHosts({ PI_PORT_HOSTS: "8801:192.168.0.240,8801:127.0.0.1,8801:192.168.0.240" });
++		expect(map.get(8801)).toEqual(["192.168.0.240", "127.0.0.1"]);
++	});
++
++	it("ignores malformed entries", () => {
++		const map = portHosts({ PI_PORT_HOSTS: "nope,8801:,x:vm,70000:vm,8802:vm" });
++		expect([...map.keys()]).toEqual([8802]);
 +	});
 +});
 +
@@ -423,6 +649,3 @@ index 0000000..a7362a8
 +		await expect(isPortFree(port, "127.0.0.1")).resolves.toBe(true);
 +	});
 +});
--- 
-2.39.5
-

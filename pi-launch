@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -230,13 +232,17 @@ def ensure_git_worktree(repo_path, project_dir):
         sys.exit(1)
 
 
-# Published ports are bound on the host loopback address only.
+# Host address for ports published on loopback only (the default).
 LOOPBACK_ADDRESS = "127.0.0.1"
+# Wildcard host address: publishes a port on every host interface (--public).
+PUBLIC_ADDRESS = "0.0.0.0"
 # Address that servers inside the container must bind to for published ports to work.
 PI_VIS_BIND_ADDRESS = "0.0.0.0"
 # Default ports are chosen from 8800-8999 (inclusive).
 DEFAULT_PORT_RANGE = range(8800, 9000)
 DEFAULT_PORT_COUNT = 3
+# One dot-separated label of a host name: letters, digits and interior hyphens.
+_HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 
 class PortError(ValueError):
@@ -244,8 +250,16 @@ class PortError(ValueError):
 
 
 class PortMapping(NamedTuple):
+    """A host-to-container port mapping.
+
+    bind is the host IPv4 address to publish on. It is None after parsing and is
+    filled in by resolve_bind_addresses from an explicit address, --public, or the
+    loopback default.
+    """
+
     host: int
     container: int
+    bind: str | None = None
 
 
 def parse_port_number(text, spec):
@@ -257,16 +271,38 @@ def parse_port_number(text, spec):
     return number
 
 
+def parse_bind_address(text, spec):
+    try:
+        return str(ipaddress.IPv4Address(text))
+    except ValueError:
+        raise PortError(
+            f"invalid address '{text}' in port '{spec}': expected an IPv4 address"
+        ) from None
+
+
 def parse_port_spec(spec):
-    """Parse one --port value: N, N-M (inclusive range) or HOST:CONTAINER."""
-    if ":" in spec:
-        host_text, _, container_text = spec.partition(":")
-        if ":" in container_text:
-            raise PortError(f"invalid port '{spec}': expected HOST:CONTAINER")
+    """Parse one --port value: N, N-M, HOST:CONTAINER or ADDR:HOST:CONTAINER."""
+    fields = spec.split(":")
+    if len(fields) > 3:
+        raise PortError(f"invalid port '{spec}': expected [ADDR:]HOST:CONTAINER")
+    if len(fields) == 3:
+        bind = parse_bind_address(fields[0], spec)
+        if "-" in fields[1]:
+            raise PortError(
+                f"invalid port '{spec}': an address cannot be combined with a range"
+            )
         return [
             PortMapping(
-                parse_port_number(host_text, spec),
-                parse_port_number(container_text, spec),
+                parse_port_number(fields[1], spec),
+                parse_port_number(fields[2], spec),
+                bind,
+            )
+        ]
+    if len(fields) == 2:
+        return [
+            PortMapping(
+                parse_port_number(fields[0], spec),
+                parse_port_number(fields[1], spec),
             )
         ]
     if "-" in spec:
@@ -292,12 +328,18 @@ def parse_port_specs(specs):
 
 
 def is_port_free(port):
-    """Return True when a TCP socket can be bound to 127.0.0.1:port."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        try:
-            probe.bind((LOOPBACK_ADDRESS, port))
-        except OSError:
-            return False
+    """Return True when a TCP socket can be bound to the port on the wildcard and loopback addresses.
+
+    A wildcard bind is refused when any address holds the port on Linux, so the
+    wildcard probe covers every mapping. The loopback probe also covers hosts whose
+    wildcard bind succeeds while a loopback listener holds the port.
+    """
+    for address in (PUBLIC_ADDRESS, LOOPBACK_ADDRESS):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind((address, port))
+            except OSError:
+                return False
     return True
 
 
@@ -335,34 +377,229 @@ def check_explicit_ports_free(mappings, is_free: Callable[[int], bool] = is_port
     for mapping in mappings:
         if not is_free(mapping.host):
             raise PortError(
-                f"host port {mapping.host} is already in use on {LOOPBACK_ADDRESS}; "
+                f"host port {mapping.host} is already in use; "
                 "choose another port with --port"
             )
 
 
+def resolve_bind_addresses(mappings, public):
+    """Fill in each mapping's bind address: its explicit address, else --public, else loopback."""
+    default = PUBLIC_ADDRESS if public else LOOPBACK_ADDRESS
+    return [
+        mapping if mapping.bind is not None else mapping._replace(bind=default)
+        for mapping in mappings
+    ]
+
+
 def resolve_port_mappings(
-    port_specs, no_ports, project_key, is_free: Callable[[int], bool] = is_port_free
+    port_specs,
+    no_ports,
+    project_key,
+    is_free: Callable[[int], bool] = is_port_free,
+    *,
+    public=False,
 ):
-    """Return the host-to-container mappings to publish for this launch."""
+    """Return the host-to-container mappings to publish for this launch, with bind addresses set."""
     if no_ports:
+        if public:
+            raise PortError("--public cannot be combined with --no-ports")
         return []
     if port_specs:
         mappings = parse_port_specs(port_specs)
         check_explicit_ports_free(mappings, is_free)
-        return mappings
-    return select_default_ports(project_key, is_free)
+    else:
+        mappings = select_default_ports(project_key, is_free)
+    return resolve_bind_addresses(mappings, public)
+
+
+def validate_public_host(text):
+    """Return text when it is a usable host name or IPv4 address for links."""
+    if text != PUBLIC_ADDRESS:
+        try:
+            ipaddress.IPv4Address(text)
+            return text
+        except ValueError:
+            pass
+        if (
+            text
+            and len(text) <= 253
+            and all(_HOST_LABEL.fullmatch(label) for label in text.split("."))
+        ):
+            return text
+    raise PortError(
+        f"invalid --public-host '{text}': expected a host name or IPv4 address"
+    )
+
+
+def detect_primary_address():
+    """Return the IPv4 address of the interface used for outbound traffic, or None.
+
+    The UDP socket is connected but no packet is sent; the connect call only selects
+    the route. TEST-NET-1 (192.0.2.0/24) is used as the destination.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+            address = probe.getsockname()[0]
+        except OSError:
+            return None
+    if address.startswith("127.") or address == PUBLIC_ADDRESS:
+        return None
+    return address
+
+
+# Interface name prefixes of container and virtual bridge networks. Their addresses
+# are not reachable from other machines, so they are not offered as link hosts.
+VIRTUAL_INTERFACE_PREFIXES = (
+    "br-",
+    "cali",
+    "cni",
+    "docker",
+    "flannel",
+    "lxcbr",
+    "podman",
+    "veth",
+    "virbr",
+)
+
+
+def parse_ip_addr_output(text):
+    """Parse `ip -4 -o addr show` output into (interface, address) pairs."""
+    pairs = []
+    for line in text.splitlines():
+        # Example: "2: eth0    inet 192.168.0.240/24 brd 192.168.0.255 scope global eth0"
+        fields = line.split()
+        if len(fields) >= 4 and fields[2] == "inet":
+            pairs.append((fields[1], fields[3].split("/", 1)[0]))
+    return pairs
+
+
+def parse_ifconfig_output(text):
+    """Parse `ifconfig` output (Linux and macOS layouts) into (interface, address) pairs."""
+    pairs = []
+    interface = None
+    for line in text.splitlines():
+        if not line:
+            continue
+        if not line[0].isspace():
+            interface = line.split(":", 1)[0]
+            continue
+        # Example: "        inet 192.168.0.240  netmask 255.255.255.0  broadcast ..."
+        fields = line.split()
+        if interface and len(fields) >= 2 and fields[0] == "inet":
+            pairs.append((interface, fields[1]))
+    return pairs
+
+
+def is_link_address(interface, address):
+    """Return True when an interface address could be used by a client on another machine."""
+    if interface.startswith(VIRTUAL_INTERFACE_PREFIXES):
+        return False
+    try:
+        parsed = ipaddress.IPv4Address(address)
+    except ValueError:
+        return False
+    return not (parsed.is_loopback or parsed.is_link_local or parsed.is_unspecified)
+
+
+def list_host_addresses(
+    commands=(
+        (["ip", "-4", "-o", "addr", "show"], parse_ip_addr_output),
+        (["ifconfig"], parse_ifconfig_output),
+    ),
+):
+    """Return this host's IPv4 addresses that could be used in links, in interface order.
+
+    Tries `ip` first and falls back to `ifconfig` (macOS has no `ip`). Returns an empty
+    list when neither command is available.
+    """
+    for command, parse in commands:
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, check=True
+            )
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        addresses = [
+            address
+            for interface, address in parse(result.stdout)
+            if is_link_address(interface, address)
+        ]
+        return list(dict.fromkeys(addresses))
+    return []
+
+
+class PublicHosts(NamedTuple):
+    """Hosts for links to ports published on 0.0.0.0, and a banner notice when one is useful."""
+
+    hosts: tuple[str, ...]
+    notice: str | None = None
+
+
+def resolve_public_hosts(
+    mappings,
+    public_host,
+    detect_addresses: Callable[[], list[str]] = list_host_addresses,
+    detect_primary: Callable[[], str | None] = detect_primary_address,
+) -> PublicHosts:
+    """Choose the link hosts for ports on the wildcard address.
+
+    The order is the explicit --public-host (if given), then 127.0.0.1 (reachable through
+    an SSH tunnel), then this host's interface addresses with the primary route first.
+    Every listed host gets its own link, so the user can pick the one that works.
+    """
+    if public_host is not None:
+        public_host = validate_public_host(public_host)
+    uses_wildcard = any(mapping.bind == PUBLIC_ADDRESS for mapping in mappings)
+    if not uses_wildcard:
+        if public_host is not None:
+            raise PortError(
+                "--public-host requires at least one port published on all interfaces "
+                "(use --public)"
+            )
+        return PublicHosts(())
+
+    addresses = detect_addresses()
+    primary = detect_primary()
+    if primary is not None:
+        addresses = [primary] + [a for a in addresses if a != primary]
+
+    hosts = [public_host] if public_host is not None else []
+    hosts.append(LOOPBACK_ADDRESS)
+    hosts += [address for address in addresses if address not in hosts]
+
+    if public_host is not None:
+        return PublicHosts(tuple(hosts))
+    if not addresses:
+        return PublicHosts(
+            tuple(hosts),
+            "Could not list this host's interface addresses. Use --public-host HOST "
+            "to add a link.",
+        )
+    return PublicHosts(
+        tuple(hosts),
+        "Other links use this host's interface addresses. Use the one your browser "
+        "can reach, or add one with --public-host.",
+    )
+
+
+def link_hosts(mapping, public_hosts):
+    """Hosts a browser can use to reach a published port."""
+    if mapping.bind == PUBLIC_ADDRESS:
+        return list(public_hosts)
+    return [mapping.bind]
 
 
 def build_publish_args(mappings):
-    """Build podman -p arguments that bind each mapping to the loopback address."""
+    """Build podman -p arguments that bind each mapping to its host address."""
     return [
         arg
         for mapping in mappings
-        for arg in ("-p", f"{LOOPBACK_ADDRESS}:{mapping.host}:{mapping.container}")
+        for arg in ("-p", f"{mapping.bind}:{mapping.host}:{mapping.container}")
     ]
 
 
-def build_port_env(mappings):
+def build_port_env(mappings, public_hosts=()):
     """Build container environment variables describing the published ports."""
     if not mappings:
         return {}
@@ -377,17 +614,45 @@ def build_port_env(mappings):
     ]
     if mapped:
         env["PI_PORT_MAP"] = ",".join(mapped)
+    # One CONTAINER:HOST entry per link host; the first entry for a port is preferred.
+    hosts = [
+        f"{mapping.container}:{host}"
+        for mapping in mappings
+        if mapping.bind != LOOPBACK_ADDRESS
+        for host in link_hosts(mapping, public_hosts)
+    ]
+    if hosts:
+        env["PI_PORT_HOSTS"] = ",".join(hosts)
     return env
 
 
-def format_port_banner(mappings, is_default):
+def format_port_banner(mappings, is_default, public_hosts=(), notice=None):
     source = "default selection, " if is_default else ""
-    lines = [f"Ports ({source}published on {LOOPBACK_ADDRESS} only):"]
+    exposed = any(mapping.bind != LOOPBACK_ADDRESS for mapping in mappings)
+    if exposed:
+        header = f"Ports ({source}some reachable from the network):"
+    else:
+        header = f"Ports ({source}published on {LOOPBACK_ADDRESS} only):"
+    lines = [header]
     for mapping in mappings:
-        line = f"  http://{LOOPBACK_ADDRESS}:{mapping.host}"
+        notes = []
         if mapping.host != mapping.container:
-            line += f"  (maps to container port {mapping.container})"
-        lines.append(line)
+            notes.append(f"maps to container port {mapping.container}")
+        if mapping.bind == PUBLIC_ADDRESS:
+            notes.append("all interfaces")
+        elif mapping.bind != LOOPBACK_ADDRESS:
+            notes.append(f"bound to {mapping.bind}")
+        for index, host in enumerate(link_hosts(mapping, public_hosts)):
+            line = f"  http://{host}:{mapping.host}"
+            if index == 0 and notes:
+                line += f"  ({', '.join(notes)})"
+            lines.append(line)
+    if notice is not None:
+        lines.append(f"  {notice}")
+    if exposed:
+        lines.append(
+            "  WARNING: ports bound to a non-loopback address are reachable from the network."
+        )
     return lines
 
 
@@ -409,6 +674,9 @@ Usage examples:
   pi-launch -- --offline                  # Forwards options after -- directly to pi
   pi-launch -i /data1 -i /data2           # Launches mounting multiple inspect folders
   pi-launch --port 8801 --port 9000-9002  # Publishes explicit host ports on 127.0.0.1
+  pi-launch --public --port 8888          # Publishes port 8888 on all host interfaces
+  pi-launch --public --public-host vm.example.org --port 8888  # Links use vm.example.org
+  pi-launch --port 10.0.0.5:8803:8803     # Publishes port 8803 on one host address
   pi-launch --no-ports                    # Launches without published ports
         """,
     )
@@ -469,13 +737,25 @@ Usage examples:
         action="append",
         default=[],
         metavar="SPEC",
-        help="Publish a port on 127.0.0.1: N (single), N-M (inclusive range) or HOST:CONTAINER (mapping). Can be specified multiple times. When given, no default ports are added.",
+        help="Publish a port: N (single), N-M (inclusive range), HOST:CONTAINER (mapping) or ADDR:HOST:CONTAINER (mapping on one IPv4 host address). Without an address the port uses 127.0.0.1, or 0.0.0.0 with --public. Can be specified multiple times. When given, no default ports are added.",
     )
 
     port_group.add_argument(
         "--no-ports",
         action="store_true",
-        help="Do not publish any ports and do not set PI_PORTS, PI_PORT_MAP or PI_VIS_BIND.",
+        help="Do not publish any ports and do not set PI_PORTS, PI_PORT_MAP, PI_PORT_HOSTS or PI_VIS_BIND.",
+    )
+
+    parser.add_argument(
+        "--public",
+        action="store_true",
+        help="Publish ports without an explicit address on 0.0.0.0 (all host interfaces) instead of 127.0.0.1. Ports given as ADDR:HOST:CONTAINER keep their address.",
+    )
+
+    parser.add_argument(
+        "--public-host",
+        metavar="HOST",
+        help="Host name or IPv4 address to add as a link for ports published on 0.0.0.0. Listed first; 127.0.0.1 and this host's interface addresses are listed too.",
     )
 
     # Pre-process arguments to separate launcher options from extra Pi options
@@ -532,8 +812,9 @@ Usage examples:
     project_path = Path(args.project_dir).resolve()
     try:
         port_mappings = resolve_port_mappings(
-            args.port, args.no_ports, str(project_path)
+            args.port, args.no_ports, str(project_path), public=args.public
         )
+        public_hosts = resolve_public_hosts(port_mappings, args.public_host)
     except PortError as err:
         print(f"Error: {err}", file=sys.stderr)
         sys.exit(1)
@@ -647,9 +928,9 @@ Usage examples:
             "unmask=/proc/*",
         ]
 
-    # Publish selected ports on host loopback and describe them to the container
+    # Publish selected ports on their host addresses and describe them to the container
     podman_cmd += build_publish_args(port_mappings)
-    for key, val in build_port_env(port_mappings).items():
+    for key, val in build_port_env(port_mappings, public_hosts.hosts).items():
         podman_cmd += ["-e", f"{key}={val}"]
 
     # Mount Git metadata read-only for live branch/commit inspection without write permissions
@@ -717,7 +998,16 @@ Usage examples:
     if args.no_ports:
         print("Ports: none published (--no-ports)")
     else:
-        print("\n".join(format_port_banner(port_mappings, is_default=not args.port)))
+        print(
+            "\n".join(
+                format_port_banner(
+                    port_mappings,
+                    is_default=not args.port,
+                    public_hosts=public_hosts.hosts,
+                    notice=public_hosts.notice,
+                )
+            )
+        )
     print(
         f"Run 'just root {container_name}' in another terminal for root shell access."
     )
