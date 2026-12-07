@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 import argparse
+import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 # Standard locations
 CONFIG_DIR = Path.home() / ".config" / "pi-launcher"
@@ -226,6 +230,167 @@ def ensure_git_worktree(repo_path, project_dir):
         sys.exit(1)
 
 
+# Published ports are bound on the host loopback address only.
+LOOPBACK_ADDRESS = "127.0.0.1"
+# Address that servers inside the container must bind to for published ports to work.
+PI_VIS_BIND_ADDRESS = "0.0.0.0"
+# Default ports are chosen from 8800-8999 (inclusive).
+DEFAULT_PORT_RANGE = range(8800, 9000)
+DEFAULT_PORT_COUNT = 3
+
+
+class PortError(ValueError):
+    """Invalid port option, or ports that cannot be published."""
+
+
+class PortMapping(NamedTuple):
+    host: int
+    container: int
+
+
+def parse_port_number(text, spec):
+    if not (text.isascii() and text.isdigit()):
+        raise PortError(f"invalid port '{spec}': '{text}' is not a port number")
+    number = int(text)
+    if not 1 <= number <= 65535:
+        raise PortError(f"invalid port '{spec}': {number} is outside 1-65535")
+    return number
+
+
+def parse_port_spec(spec):
+    """Parse one --port value: N, N-M (inclusive range) or HOST:CONTAINER."""
+    if ":" in spec:
+        host_text, _, container_text = spec.partition(":")
+        if ":" in container_text:
+            raise PortError(f"invalid port '{spec}': expected HOST:CONTAINER")
+        return [
+            PortMapping(
+                parse_port_number(host_text, spec),
+                parse_port_number(container_text, spec),
+            )
+        ]
+    if "-" in spec:
+        start_text, _, end_text = spec.partition("-")
+        start = parse_port_number(start_text, spec)
+        end = parse_port_number(end_text, spec)
+        if start > end:
+            raise PortError(f"invalid port range '{spec}': start exceeds end")
+        return [PortMapping(port, port) for port in range(start, end + 1)]
+    port = parse_port_number(spec, spec)
+    return [PortMapping(port, port)]
+
+
+def parse_port_specs(specs):
+    """Parse all --port values, rejecting host ports requested more than once."""
+    mappings = [mapping for spec in specs for mapping in parse_port_spec(spec)]
+    seen_hosts = set()
+    for mapping in mappings:
+        if mapping.host in seen_hosts:
+            raise PortError(f"host port {mapping.host} is requested more than once")
+        seen_hosts.add(mapping.host)
+    return mappings
+
+
+def is_port_free(port):
+    """Return True when a TCP socket can be bound to 127.0.0.1:port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((LOOPBACK_ADDRESS, port))
+        except OSError:
+            return False
+    return True
+
+
+def default_start_port(project_key):
+    """Hash-derived start of the default range; stable for a given project key."""
+    digest = hashlib.sha256(project_key.encode()).digest()
+    offset = int.from_bytes(digest[:8], "big") % len(DEFAULT_PORT_RANGE)
+    return DEFAULT_PORT_RANGE.start + offset
+
+
+def scan_free_ports(start, is_free: Callable[[int], bool], count):
+    """Scan the default range forward from start, wrapping around, for count free ports."""
+    span = len(DEFAULT_PORT_RANGE)
+    start_offset = start - DEFAULT_PORT_RANGE.start
+    chosen = []
+    for step in range(span):
+        port = DEFAULT_PORT_RANGE[(start_offset + step) % span]
+        if is_free(port):
+            chosen.append(PortMapping(port, port))
+            if len(chosen) == count:
+                return chosen
+    raise PortError(
+        f"could not select {count} default ports in "
+        f"{DEFAULT_PORT_RANGE.start}-{DEFAULT_PORT_RANGE[-1]} "
+        f"(fewer than {count} are free); use --port to choose ports "
+        "or --no-ports to publish none"
+    )
+
+
+def select_default_ports(project_key, is_free: Callable[[int], bool] = is_port_free):
+    return scan_free_ports(default_start_port(project_key), is_free, DEFAULT_PORT_COUNT)
+
+
+def check_explicit_ports_free(mappings, is_free: Callable[[int], bool] = is_port_free):
+    for mapping in mappings:
+        if not is_free(mapping.host):
+            raise PortError(
+                f"host port {mapping.host} is already in use on {LOOPBACK_ADDRESS}; "
+                "choose another port with --port"
+            )
+
+
+def resolve_port_mappings(
+    port_specs, no_ports, project_key, is_free: Callable[[int], bool] = is_port_free
+):
+    """Return the host-to-container mappings to publish for this launch."""
+    if no_ports:
+        return []
+    if port_specs:
+        mappings = parse_port_specs(port_specs)
+        check_explicit_ports_free(mappings, is_free)
+        return mappings
+    return select_default_ports(project_key, is_free)
+
+
+def build_publish_args(mappings):
+    """Build podman -p arguments that bind each mapping to the loopback address."""
+    return [
+        arg
+        for mapping in mappings
+        for arg in ("-p", f"{LOOPBACK_ADDRESS}:{mapping.host}:{mapping.container}")
+    ]
+
+
+def build_port_env(mappings):
+    """Build container environment variables describing the published ports."""
+    if not mappings:
+        return {}
+    env = {
+        "PI_PORTS": ",".join(str(mapping.container) for mapping in mappings),
+        "PI_VIS_BIND": PI_VIS_BIND_ADDRESS,
+    }
+    mapped = [
+        f"{mapping.host}:{mapping.container}"
+        for mapping in mappings
+        if mapping.host != mapping.container
+    ]
+    if mapped:
+        env["PI_PORT_MAP"] = ",".join(mapped)
+    return env
+
+
+def format_port_banner(mappings, is_default):
+    source = "default selection, " if is_default else ""
+    lines = [f"Ports ({source}published on {LOOPBACK_ADDRESS} only):"]
+    for mapping in mappings:
+        line = f"  http://{LOOPBACK_ADDRESS}:{mapping.host}"
+        if mapping.host != mapping.container:
+            line += f"  (maps to container port {mapping.container})"
+        lines.append(line)
+    return lines
+
+
 def main():
     parser = argparse.ArgumentParser(
         usage="pi-launch [options] [-- pi_options_and_args]",
@@ -243,6 +408,8 @@ Usage examples:
   pi-launch -i /path/to/readonly/data     # Launches mounting a read-only inspect folder
   pi-launch -- --offline                  # Forwards options after -- directly to pi
   pi-launch -i /data1 -i /data2           # Launches mounting multiple inspect folders
+  pi-launch --port 8801 --port 9000-9002  # Publishes explicit host ports on 127.0.0.1
+  pi-launch --no-ports                    # Launches without published ports
         """,
     )
 
@@ -296,6 +463,21 @@ Usage examples:
         help="Enable nested rootless Podman inside the sandbox (mounts /dev/fuse and unmasks /proc).",
     )
 
+    port_group = parser.add_mutually_exclusive_group()
+    port_group.add_argument(
+        "--port",
+        action="append",
+        default=[],
+        metavar="SPEC",
+        help="Publish a port on 127.0.0.1: N (single), N-M (inclusive range) or HOST:CONTAINER (mapping). Can be specified multiple times. When given, no default ports are added.",
+    )
+
+    port_group.add_argument(
+        "--no-ports",
+        action="store_true",
+        help="Do not publish any ports and do not set PI_PORTS, PI_PORT_MAP or PI_VIS_BIND.",
+    )
+
     # Pre-process arguments to separate launcher options from extra Pi options
     # strictly after a mandatory '--' separator.
     raw_args = sys.argv[1:]
@@ -346,9 +528,18 @@ Usage examples:
         )
         sys.exit(1)
 
+    # Resolve published ports before creating a worktree or starting a container
+    project_path = Path(args.project_dir).resolve()
+    try:
+        port_mappings = resolve_port_mappings(
+            args.port, args.no_ports, str(project_path)
+        )
+    except PortError as err:
+        print(f"Error: {err}", file=sys.stderr)
+        sys.exit(1)
+
     # Ensure project workspace has a git worktree of the config
     ensure_git_worktree(repo_path, args.project_dir)
-    project_path = Path(args.project_dir).resolve()
 
     # Warn if amd64 requested on macOS without active Rosetta support
     if args.amd64:
@@ -456,6 +647,11 @@ Usage examples:
             "unmask=/proc/*",
         ]
 
+    # Publish selected ports on host loopback and describe them to the container
+    podman_cmd += build_publish_args(port_mappings)
+    for key, val in build_port_env(port_mappings).items():
+        podman_cmd += ["-e", f"{key}={val}"]
+
     # Mount Git metadata read-only for live branch/commit inspection without write permissions
     podman_cmd += get_git_ro_mounts(project_path)
 
@@ -518,6 +714,10 @@ Usage examples:
         print("Architecture: amd64 (Rosetta/emulated)")
     if args.nested_containers:
         print("Nested containers: Enabled (/dev/fuse, unmasked /proc)")
+    if args.no_ports:
+        print("Ports: none published (--no-ports)")
+    else:
+        print("\n".join(format_port_banner(port_mappings, is_default=not args.port)))
     print(
         f"Run 'just root {container_name}' in another terminal for root shell access."
     )

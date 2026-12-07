@@ -160,6 +160,8 @@ pi-launch -p ~/projects/my-new-task
 * `-n`, `--name`: Custom container name. Defaults to `pi-{project_name}` (or `pi-{project_name}-amd64` when using `-a`), auto-incrementing (`-2`, `-3`) if already running.
 * `-i`, `--inspect`: Path to a read-only directory on the host to mount under `/inspect/<basename>` inside the sandbox (can be specified multiple times).
 * `-c`, `--gcp-creds`: Override path to Google Vertex credentials JSON.
+* `--port SPEC`: Publish a port on the host loopback address (`127.0.0.1`). `SPEC` is `N` (single port), `N-M` (inclusive range) or `HOST:CONTAINER` (mapping). Can be specified multiple times. When given, only these ports are published. See [Serving Web Apps from the Sandbox](#serving-web-apps-from-the-sandbox).
+* `--no-ports`: Publish no ports and set no `PI_PORTS`, `PI_PORT_MAP` or `PI_VIS_BIND` variables. Cannot be combined with `--port`.
 
 ### What happens behind the scenes:
 1. `pi-launch` checks if your selected directory exists. If not, it creates it.
@@ -273,6 +275,24 @@ git checkout -b new-skill
 git add .pi/skills/my-new-skill/
 git commit -m "feat: add my new skill discovered during sandbox run"
 ```
+
+### Serving Web Apps from the Sandbox
+Servers started inside the sandbox are reachable from a browser on the host through published ports.
+
+* **Defaults:** without `--port`, `pi-launch` publishes three host ports in the range `8800-8999`, each with the same number inside the container (for example `http://127.0.0.1:8942`). The choice is stable for a project path while those ports are free, and parallel sandboxes for different projects avoid ports already in use. The banner lists the URLs.
+* **Explicit ports:** `pi-launch --port 8801 --port 9000-9002 --port 18801:8801` publishes exactly those ports. `HOST:CONTAINER` maps a host port to a different container port. An explicit host port that is already in use stops the launch with an error. Defaults are not added.
+* **Loopback only:** ports are published on `127.0.0.1` and never on other host interfaces. Use `--no-ports` to publish nothing.
+* **Inside the container:** the launcher sets these variables so the agent and tools can discover the ports:
+  * `PI_PORTS`: comma-separated container-side ports (for example `8942,8943,8944`).
+  * `PI_PORT_MAP`: comma-separated `HOST:CONTAINER` pairs for mapped ports only (for example `18801:8801`). Not set when every host port equals its container port.
+  * `PI_VIS_BIND`: the address servers must bind to, `0.0.0.0`.
+* **Bind convention:** a server inside the sandbox must listen on `0.0.0.0` (not `127.0.0.1`) so that Podman can forward traffic to it. Only the host side is restricted to loopback.
+* **Remote sandboxes:** when the sandbox runs on another machine, forward the ports over SSH from your laptop and keep the same URLs:
+  ```bash
+  ssh -L 8942:127.0.0.1:8942 -L 8943:127.0.0.1:8943 -L 8944:127.0.0.1:8944 user@remote-host
+  ```
+  Then open `http://127.0.0.1:8942` locally. Use the ports shown in the remote banner or `PI_PORTS`.
+* **Access control:** any local user on the host can connect to a published loopback port. Tools that serve content must require their own token.
 
 ### Cleaning Up Workspaces
 To delete a workspace on the host when you are finished with it:
