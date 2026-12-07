@@ -1,23 +1,23 @@
-From 520bbe815cc81dcf4409a913dbf098797618a0c7 Mon Sep 17 00:00:00 2001
+From 2c68d3046614a8747c4fe4b1c5db900e1e3ed169 Mon Sep 17 00:00:00 2001
 From: pi <pi@localhost>
-Date: Mon, 7 Dec 2026 12:05:20 +0000
+Date: Mon, 7 Dec 2026 17:07:47 +0000
 Subject: [PATCH] Publish marimo servers on PI_PORTS: headless, port choice,
  host URLs
 
 ---
- extensions/index.ts       |  4 +-
+ extensions/index.ts       |  8 ++--
  src/marimo.ts             | 15 +++++++
  src/ports.ts              | 63 +++++++++++++++++++++++++++
  src/server.ts             | 52 ++++++++++++++++++----
  test/external-url.test.ts | 29 ++++++++++++
  test/ports.test.ts        | 92 +++++++++++++++++++++++++++++++++++++++
- 6 files changed, 246 insertions(+), 9 deletions(-)
+ 6 files changed, 248 insertions(+), 11 deletions(-)
  create mode 100644 src/ports.ts
  create mode 100644 test/external-url.test.ts
  create mode 100644 test/ports.test.ts
 
 diff --git a/extensions/index.ts b/extensions/index.ts
-index 0789f5a..5c774cb 100644
+index 0789f5a..2433aae 100644
 --- a/extensions/index.ts
 +++ b/extensions/index.ts
 @@ -15,6 +15,7 @@ import {
@@ -38,6 +38,24 @@ index 0789f5a..5c774cb 100644
  		});
  	}
  
+@@ -329,7 +331,7 @@ export default function (pi: ExtensionAPI) {
+ 						reopenBrowser(paired);
+ 						notify(`Opening ${notebookLabel(paired)}`);
+ 					} else {
+-						const { notebook } = await open(paired.path);
++						const { notebook } = await open(paired.path, undefined, (m) => notify(m));
+ 						notify(`Restarted and paired with ${notebookLabel(notebook)}`);
+ 					}
+ 				} catch (error) {
+@@ -375,7 +377,7 @@ export default function (pi: ExtensionAPI) {
+ 			}
+ 
+ 			try {
+-				const { notebook } = await open(arg);
++				const { notebook } = await open(arg, undefined, (m) => notify(m));
+ 				notify(`Paired with ${notebookLabel(notebook)}`);
+ 			} catch (error) {
+ 				fail(error);
 diff --git a/src/marimo.ts b/src/marimo.ts
 index 8e5e07c..f510f12 100644
 --- a/src/marimo.ts
