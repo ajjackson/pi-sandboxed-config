@@ -4,7 +4,6 @@ import hashlib
 import ipaddress
 import json
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -241,10 +240,6 @@ PI_VIS_BIND_ADDRESS = "0.0.0.0"
 # Default ports are chosen from 8800-8999 (inclusive).
 DEFAULT_PORT_RANGE = range(8800, 9000)
 DEFAULT_PORT_COUNT = 3
-# One dot-separated label of a host name: letters, digits and interior hyphens.
-_HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-
-
 class PortError(ValueError):
     """Invalid port option, or ports that cannot be published."""
 
@@ -412,25 +407,6 @@ def resolve_port_mappings(
     return resolve_bind_addresses(mappings, public)
 
 
-def validate_public_host(text):
-    """Return text when it is a usable host name or IPv4 address for links."""
-    if text != PUBLIC_ADDRESS:
-        try:
-            ipaddress.IPv4Address(text)
-            return text
-        except ValueError:
-            pass
-        if (
-            text
-            and len(text) <= 253
-            and all(_HOST_LABEL.fullmatch(label) for label in text.split("."))
-        ):
-            return text
-    raise PortError(
-        f"invalid --public-host '{text}': expected a host name or IPv4 address"
-    )
-
-
 def detect_primary_address():
     """Return the IPv4 address of the interface used for outbound traffic, or None.
 
@@ -536,27 +512,39 @@ class PublicHosts(NamedTuple):
     notice: str | None = None
 
 
+def ssh_server_address(environ=os.environ):
+    """Return the IPv4 address that this SSH session connected to, or None.
+
+    SSH_CONNECTION holds "client_ip client_port server_ip server_port". It is set for
+    SSH login sessions, so the address is one the client has already reached.
+    """
+    fields = environ.get("SSH_CONNECTION", "").split()
+    if len(fields) != 4:
+        return None
+    try:
+        parsed = ipaddress.IPv4Address(fields[2])
+    except ValueError:
+        return None
+    if parsed.is_loopback or parsed.is_unspecified:
+        return None
+    return fields[2]
+
+
 def resolve_public_hosts(
     mappings,
-    public_host,
+    *,
+    ssh_address=None,
     detect_addresses: Callable[[], list[str]] = list_host_addresses,
     detect_primary: Callable[[], str | None] = detect_primary_address,
 ) -> PublicHosts:
     """Choose the link hosts for ports on the wildcard address.
 
-    The order is the explicit --public-host (if given), then 127.0.0.1 (reachable through
-    an SSH tunnel), then this host's interface addresses with the primary route first.
-    Every listed host gets its own link, so the user can pick the one that works.
+    The order is the address of the SSH session (if any), then 127.0.0.1 (reachable
+    through an SSH tunnel), then this host's interface addresses with the primary route
+    first. Every listed host gets its own link, so the user can pick the one that works.
     """
-    if public_host is not None:
-        public_host = validate_public_host(public_host)
     uses_wildcard = any(mapping.bind == PUBLIC_ADDRESS for mapping in mappings)
     if not uses_wildcard:
-        if public_host is not None:
-            raise PortError(
-                "--public-host requires at least one port published on all interfaces "
-                "(use --public)"
-            )
         return PublicHosts(())
 
     addresses = detect_addresses()
@@ -564,23 +552,20 @@ def resolve_public_hosts(
     if primary is not None:
         addresses = [primary] + [a for a in addresses if a != primary]
 
-    hosts = [public_host] if public_host is not None else []
+    hosts = [ssh_address] if ssh_address is not None else []
     hosts.append(LOOPBACK_ADDRESS)
     hosts += [address for address in addresses if address not in hosts]
 
-    if public_host is not None:
-        return PublicHosts(tuple(hosts))
-    if not addresses:
-        return PublicHosts(
-            tuple(hosts),
-            "Could not list this host's interface addresses. Use --public-host HOST "
-            "to add a link.",
+    if len(hosts) > 1 + (ssh_address is not None):
+        notice = (
+            "Other links use this host's interface addresses. Use the one your "
+            "browser can reach."
         )
-    return PublicHosts(
-        tuple(hosts),
-        "Other links use this host's interface addresses. Use the one your browser "
-        "can reach, or add one with --public-host.",
-    )
+    elif ssh_address is None:
+        notice = "Could not list this host's interface addresses; links use 127.0.0.1."
+    else:
+        notice = None
+    return PublicHosts(tuple(hosts), notice)
 
 
 def link_hosts(mapping, public_hosts):
@@ -675,7 +660,6 @@ Usage examples:
   pi-launch -i /data1 -i /data2           # Launches mounting multiple inspect folders
   pi-launch --port 8801 --port 9000-9002  # Publishes explicit host ports on 127.0.0.1
   pi-launch --public --port 8888          # Publishes port 8888 on all host interfaces
-  pi-launch --public --public-host vm.example.org --port 8888  # Links use vm.example.org
   pi-launch --port 10.0.0.5:8803:8803     # Publishes port 8803 on one host address
   pi-launch --no-ports                    # Launches without published ports
         """,
@@ -752,12 +736,6 @@ Usage examples:
         help="Publish ports without an explicit address on 0.0.0.0 (all host interfaces) instead of 127.0.0.1. Ports given as ADDR:HOST:CONTAINER keep their address.",
     )
 
-    parser.add_argument(
-        "--public-host",
-        metavar="HOST",
-        help="Host name or IPv4 address to add as a link for ports published on 0.0.0.0. Listed first; 127.0.0.1 and this host's interface addresses are listed too.",
-    )
-
     # Pre-process arguments to separate launcher options from extra Pi options
     # strictly after a mandatory '--' separator.
     raw_args = sys.argv[1:]
@@ -814,7 +792,9 @@ Usage examples:
         port_mappings = resolve_port_mappings(
             args.port, args.no_ports, str(project_path), public=args.public
         )
-        public_hosts = resolve_public_hosts(port_mappings, args.public_host)
+        public_hosts = resolve_public_hosts(
+            port_mappings, ssh_address=ssh_server_address()
+        )
     except PortError as err:
         print(f"Error: {err}", file=sys.stderr)
         sys.exit(1)
