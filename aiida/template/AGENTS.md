@@ -47,6 +47,9 @@ time: sessions share `.aiida/`.
   Its tools are reached from `codemode` scripts as `mcp__aiida__<tool>`.
 - Call `describe_query_builder` first to inspect accepted keys, entity types, operators, and
   profile node types before constructing `query_builder` queries.
+- Call `describe_qe_workflows` first for protocols, codes, and override structure, and use
+  `dry_run=True` on `submit_pw_singlepoint` / `submit_pw_bands` to verify effective parameters
+  before submitting.
 - `aiida-http` is a disabled entry for an independent server at `http://127.0.0.1:8000/mcp`.
   Enable it with `/mcp` after starting `pixi run mcp-http` in the background.
 - The aiida-mcp HTTP transport has no authentication and binds `0.0.0.0:8000`. Only run it inside

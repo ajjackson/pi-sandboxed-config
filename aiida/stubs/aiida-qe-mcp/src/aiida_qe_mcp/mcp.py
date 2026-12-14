@@ -9,23 +9,10 @@ from aiida_mcp.plugins.calcjob import calcjob_available, describe_calcjob
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from aiida_qe_mcp._summary import summarise_pw_parameters
+
 PW_ENTRY_POINT = "quantumespresso.pw"
 PW_PROCESS_TYPE = f"aiida.calculations:{PW_ENTRY_POINT}"
-
-# Keys of the PwCalculation ``output_parameters`` returned by `get_pw_results`
-PW_SUMMARY_KEYS = (
-    "energy",
-    "energy_units",
-    "fermi_energy",
-    "fermi_energy_units",
-    "total_magnetization",
-    "number_of_atoms",
-    "number_of_species",
-    "number_of_k_points",
-    "number_of_electrons",
-    "wall_time_seconds",
-    "convergence_info",
-)
 
 
 def is_available() -> bool:
@@ -74,7 +61,7 @@ def get_pw_results(pk: int) -> dict[str, Any]:
         "process_state": node.process_state.value if node.process_state else None,
         "exit_status": node.exit_status,
         "exit_message": node.exit_message,
-        "results": {key: parameters[key] for key in PW_SUMMARY_KEYS if key in parameters},
+        "results": summarise_pw_parameters(parameters),
         "outputs": sorted(outputs),
     }
 

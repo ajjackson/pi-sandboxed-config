@@ -16,9 +16,13 @@ test = ["pytest"]
 [project.entry-points."aiida_mcp.plugins"]
 quantumespresso = "aiida_qe_mcp.mcp"
 aiida_qe_mcp_query = "aiida_qe_mcp.query"
+aiida_qe_mcp_workflows = "aiida_qe_mcp.workflows"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "integration: runs real pw.x workflows against a prepared workbench profile",
+]
 
 [tool.ruff]
 target-version = "py312"
