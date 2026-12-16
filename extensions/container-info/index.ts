@@ -68,6 +68,7 @@ export default function (pi: ExtensionAPI) {
 
   const tracker = new TitleStatusTracker(containerName);
   let lastTitle: string | undefined;
+  let startupRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 
   function syncTitle(ctx: ExtensionContext, force = false): void {
     if (!ctx.hasUI) return;
@@ -115,6 +116,10 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    if (startupRefreshTimer) {
+      clearTimeout(startupRefreshTimer);
+      startupRefreshTimer = undefined;
+    }
     tracker.onShutdown();
     syncTitle(ctx, true);
   });
@@ -123,8 +128,18 @@ export default function (pi: ExtensionAPI) {
     if (!ctx.hasUI) return;
 
     tracker.onSessionStart();
-    // Set terminal window/tab title
+    // Set terminal window/tab title (defer microtask so it wins over InteractiveMode's startup setTitle)
     syncTitle(ctx, true);
+    queueMicrotask(() => syncTitle(ctx, true));
+
+    // Re-emit a brief title toggle after startup so tmux pane-title-changed sees the settled process
+    if (startupRefreshTimer) clearTimeout(startupRefreshTimer);
+    startupRefreshTimer = setTimeout(() => {
+      startupRefreshTimer = undefined;
+      if (!ctx.hasUI || tracker.getStatus() !== "idle") return;
+      ctx.ui.setTitle("π");
+      syncTitle(ctx, true);
+    }, 1500);
 
     // Clear any previous container status text so no extra bottom line is drawn
     ctx.ui.setStatus("container", undefined);
