@@ -81,9 +81,9 @@ install default_credentials_path="":
     
     # Copy host scripts to local bin and make executable
     cp bin/pi-launch "$BIN_DIR/pi-launch"
-    cp bin/pi-status.sh "$BIN_DIR/pi-status.sh"
-    chmod +x "$BIN_DIR/pi-launch" "$BIN_DIR/pi-status.sh"
-    echo "Installed pi-launch and pi-status.sh to $BIN_DIR"
+    cp bin/pi-status "$BIN_DIR/pi-status"
+    chmod +x "$BIN_DIR/pi-launch" "$BIN_DIR/pi-status"
+    echo "Installed pi-launch and pi-status to $BIN_DIR"
     
     echo "----------------------------------------------------------"
     echo "Setup complete!"

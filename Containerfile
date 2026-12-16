@@ -14,6 +14,7 @@ COPY --from=pixi_source /usr/local/bin/pixi /usr/local/bin/pixi
 # Install system dependencies (including ripgrep, fd, jq, emacs, patch, and build essentials)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
+    fish \
     ca-certificates \
     git \
     ripgrep \

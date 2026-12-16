@@ -27,7 +27,7 @@ pi-sandboxed-config/
 ├── README.md
 ├── bin/
 │   ├── pi-launch         # Python launcher CLI (argparse-based wrapper)
-│   └── pi-status.sh      # Host tmux helper aggregating pi pane titles per window
+│   └── pi-status         # Host tmux helper (fish) aggregating pi pane titles per window
 ├── extensions/           # Built-in container extensions (container-info, etc.)
 ├── tests/                # Unit tests (run via `just test`)
 └── .pi/                  # The native project configuration directory
@@ -356,7 +356,7 @@ When multiple `pi` panes share one `tmux` tab, their badges are joined with `|` 
 
 #### 1. Host `tmux.conf` Integration
 
-Running `just install` installs `pi-status.sh` to `~/.local/bin/pi-status.sh`. Add the following block to your host `~/.config/tmux/tmux.conf` (or `~/.tmux.conf`). The `-x` guard makes it a silent no-op on machines where `pi-status.sh` is not installed, so it is safe to share in a general dotfiles repo:
+Running `just install` installs `pi-status` (requires `fish`) to `~/.local/bin/pi-status`. Add the following block to your host `~/.config/tmux/tmux.conf` (or `~/.tmux.conf`). The `-x` guard makes it a silent no-op on machines where `pi-status` is not installed, so it is safe to share in a general dotfiles repo:
 
 ```tmux
 # Example tab styles (adjust fg=brightwhite / fg=blue below to match your theme)
@@ -367,10 +367,10 @@ set -g window-status-format "#I:#{?@pi_status_inactive,#{@pi_status_inactive} ,}
 set -g window-status-current-format "#I:#{?@pi_status_active,#{@pi_status_active} ,}#W#{?window_flags,#{window_flags}, }"
 
 # Aggregate containerized pi pane statuses per window into @pi_status (requires tmux 3.2+)
-set-hook -g pane-title-changed 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status.sh\" ]; then \"\$HOME/.local/bin/pi-status.sh\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
-set-hook -g after-kill-pane 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status.sh\" ]; then \"\$HOME/.local/bin/pi-status.sh\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
-set-hook -g pane-died 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status.sh\" ]; then \"\$HOME/.local/bin/pi-status.sh\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
-set-hook -g pane-exited 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status.sh\" ]; then \"\$HOME/.local/bin/pi-status.sh\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
+set-hook -g pane-title-changed 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status\" ]; then \"\$HOME/.local/bin/pi-status\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
+set-hook -g after-kill-pane 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status\" ]; then \"\$HOME/.local/bin/pi-status\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
+set-hook -g pane-died 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status\" ]; then \"\$HOME/.local/bin/pi-status\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
+set-hook -g pane-exited 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status\" ]; then \"\$HOME/.local/bin/pi-status\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
 ```
 
 #### 2. Nested / Remote `tmux` Requirements

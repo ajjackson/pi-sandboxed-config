@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 
-const scriptPath = resolve(import.meta.dirname, "../bin/pi-status.sh");
+const scriptPath = resolve(import.meta.dirname, "../bin/pi-status");
+const hasFish = spawnSync("fish", ["--version"], { stdio: "ignore" }).status === 0;
 
 function runWithMockTmux(paneLines: string[]): string[] {
   const dir = mkdtempSync(join(tmpdir(), "pi-status-test-"));
@@ -39,7 +40,7 @@ printf '%s\\n' "$*" >> "${logFile}"
   }
 }
 
-describe("pi-status.sh", () => {
+describe("pi-status", { skip: hasFish ? false : "fish not installed" }, () => {
   it("combines multiple pi panes in order and skips bare shells and dead panes", () => {
     const calls = runWithMockTmux([
       "0|python3.12|⚡ π [api]",
