@@ -1,0 +1,43 @@
+#!/usr/bin/env fish
+set -l wid $argv[1]
+test -n "$wid"; or exit 0
+
+set -l symbols
+for line in (tmux list-panes -t "$wid" -F "#{pane_dead}|#{pane_current_command}|#{pane_title}" 2>/dev/null)
+    set -l parts (string split -m 2 "|" -- $line)
+    set -l dead $parts[1]
+    set -l cmd $parts[2]
+    set -l title $parts[3]
+
+    if test "$dead" = 1; or contains -- "$cmd" zsh bash fish sh
+        continue
+    end
+
+    if test (string sub -l 5 -- "$title") = '? π ['
+        set -a symbols '?'
+    else
+        switch "$title"
+            case '⚡ π [*'
+                set -a symbols '⚡'
+            case '× π [*'
+                set -a symbols '×'
+            case '✓ π [*'
+                set -a symbols '✓'
+            case 'π [*'
+                set -a symbols 'π'
+        end
+    end
+end
+
+if set -q symbols[1]
+    set -l raw (string join "|" -- $symbols)
+    set -l inactive (string replace -a '×' '#[fg=brightred,bold]×#[fg=brightwhite,nobold]' -- $raw | string replace -a '?' '#[bold]?#[nobold]')
+    set -l active (string replace -a '×' '#[fg=brightred,bold]×#[fg=blue,nobold]' -- $raw | string replace -a '?' '#[bold]?#[nobold]')
+    tmux set-option -w -t "$wid" @pi_status "$raw" \; \
+         set-option -w -t "$wid" @pi_status_inactive "$inactive" \; \
+         set-option -w -t "$wid" @pi_status_active "$active"
+else
+    tmux set-option -w -u -t "$wid" @pi_status 2>/dev/null; or true
+    tmux set-option -w -u -t "$wid" @pi_status_inactive 2>/dev/null; or true
+    tmux set-option -w -u -t "$wid" @pi_status_active 2>/dev/null; or true
+end

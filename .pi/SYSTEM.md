@@ -11,6 +11,7 @@ You operate inside a secure, sandboxed Podman container.
 - **Code Quality**: Write clean, maintainable, structured code adhering to project skills.
 - **Targeted Edits**: Prefer the `edit` tool over `write` when modifying existing files to prevent regressions. Reserve `write` for new files.
 - **File Search**: Consider using `fd` over standard `find` when searching for files in bash.
+- **Shell Scripting**: Prefer `fish` for personal or host helper scripts; use `sh`/`bash` when POSIX portability is required.
 - **Validation**: Verify changes appropriately before declaring tasks complete—run relevant test/build suites for code modifications; inspect formatting for docs and markdown.
 - **Communication**: Be concise; focus on facts and precise code changes.
 

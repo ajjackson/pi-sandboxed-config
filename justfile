@@ -4,6 +4,10 @@
 default:
     @just --list
 
+# Run unit tests
+test:
+    node --test tests/*.test.ts
+
 # Build the Podman container image (native architecture)
 build:
     podman build -t pi-sandbox -f Containerfile .
@@ -75,10 +79,11 @@ install default_credentials_path="":
         echo "User environment file already exists, skipping: $CONFIG_DIR/.env"
     fi
     
-    # Copy the python script to local bin and make executable
-    cp pi-launch "$BIN_DIR/pi-launch"
-    chmod +x "$BIN_DIR/pi-launch"
-    echo "Installed pi-launch script to $BIN_DIR/pi-launch"
+    # Copy host scripts to local bin and make executable
+    cp bin/pi-launch "$BIN_DIR/pi-launch"
+    cp bin/pi-status "$BIN_DIR/pi-status"
+    chmod +x "$BIN_DIR/pi-launch" "$BIN_DIR/pi-status"
+    echo "Installed pi-launch and pi-status to $BIN_DIR"
     
     echo "----------------------------------------------------------"
     echo "Setup complete!"
