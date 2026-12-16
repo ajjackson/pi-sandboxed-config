@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { TitleStatusTracker } from "./title-state.ts";
+import { TitleStatusTracker } from "../extensions/container-info/title-state.ts";
 
 describe("TitleStatusTracker", () => {
   it("transitions idle -> working -> done -> idle on user input", () => {
