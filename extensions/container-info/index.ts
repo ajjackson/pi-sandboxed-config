@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext, SessionStartEvent } from "@earendi
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { existsSync, readFileSync, statSync, watch, type FSWatcher } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { TitleStatusTracker } from "./title-state.ts";
 
 const containerName = process.env.CONTAINER_NAME || process.env.HOSTNAME;
 
@@ -65,11 +66,65 @@ function readLiveGitRef(headPath: string | null): string | null {
 export default function (pi: ExtensionAPI) {
   if (!containerName) return;
 
+  const tracker = new TitleStatusTracker(containerName);
+  let lastTitle: string | undefined;
+
+  function syncTitle(ctx: ExtensionContext, force = false): void {
+    if (!ctx.hasUI) return;
+    const nextTitle = tracker.formatTitle();
+    if (!force && nextTitle === lastTitle) return;
+    lastTitle = nextTitle;
+    ctx.ui.setTitle(nextTitle);
+  }
+
+  pi.on("agent_start", async (_event, ctx) => {
+    tracker.onAgentStart();
+    syncTitle(ctx);
+  });
+
+  pi.on("message_end", async (event) => {
+    const msg = event.message as { role?: string; stopReason?: string } | undefined;
+    if (msg?.role) {
+      tracker.onMessageEnd(msg.role, msg.stopReason);
+    }
+  });
+
+  pi.on("agent_settled", async (event, ctx) => {
+    const aborted = Boolean((event as { aborted?: boolean } | undefined)?.aborted);
+    tracker.onAgentSettled(aborted);
+    syncTitle(ctx);
+  });
+
+  pi.on("ui_prompt_start", async (_event, ctx) => {
+    tracker.onPromptStart();
+    syncTitle(ctx);
+  });
+
+  pi.on("ui_prompt_end", async (_event, ctx) => {
+    tracker.onPromptEnd();
+    syncTitle(ctx);
+  });
+
+  pi.on("input", async (_event, ctx) => {
+    tracker.onUserInput();
+    syncTitle(ctx);
+  });
+
+  pi.on("session_info_changed", async (_event, ctx) => {
+    queueMicrotask(() => syncTitle(ctx, true));
+  });
+
+  pi.on("session_shutdown", async (_event, ctx) => {
+    tracker.onShutdown();
+    syncTitle(ctx, true);
+  });
+
   pi.on("session_start", async (_event: SessionStartEvent, ctx: ExtensionContext) => {
     if (!ctx.hasUI) return;
 
+    tracker.onSessionStart();
     // Set terminal window/tab title
-    ctx.ui.setTitle(`π [${containerName}]`);
+    syncTitle(ctx, true);
 
     // Clear any previous container status text so no extra bottom line is drawn
     ctx.ui.setStatus("container", undefined);

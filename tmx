@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SOCKET="${TMX_SOCKET:-headless}"
+DEFAULT_SESSION="${TMX_DEFAULT_SESSION:-main}"
+
+# Attach or spawn a minimal headless session
+attach_session() {
+  local session="${1:-$DEFAULT_SESSION}"
+
+  if ! command -v tmux &>/dev/null; then
+    echo "Error: tmux is not installed or not in PATH." >&2
+    exit 1
+  fi
+
+  # Attempt to enable allow-passthrough on newer tmux (silently ignored on older versions)
+  tmux -L "$SOCKET" start-server \; set -g allow-passthrough on 2>/dev/null || true
+
+  # Attach or create session with minimal configuration directly applied
+  exec tmux -L "$SOCKET" new-session -A -s "$session" \; \
+    set -g status off \; \
+    set -g pane-border-status off \; \
+    set -g set-titles on \; \
+    set -g set-titles-string "#{pane_title}" \; \
+    set -g bell-action none \; \
+    set -g prefix None \; \
+    unbind-key -a \; \
+    set -g default-terminal "screen-256color" \; \
+    set -g history-limit 100000 \; \
+    set -s set-clipboard on \; \
+    set -as terminal-features ',*:clipboard' \; \
+    set -as terminal-features ',*:title' \; \
+    set -as terminal-overrides ',*:Ms=\E]52;%p1%s;%p2%s\007' \; \
+    setw -g mode-keys emacs \; \
+    set -g mouse on \; \
+    bind-key -n WheelUpPane if-shell -F -t = "#{mouse_any_flag}" "send-keys -M" "if -Ft= '#{pane_in_mode}' 'send-keys -M' 'copy-mode -e; send-keys -M'" \; \
+    bind-key -n WheelDownPane if-shell -F -t = "#{mouse_any_flag}" "send-keys -M" "if -Ft= '#{pane_in_mode}' 'send-keys -M' 'send-keys -M'" \; \
+    bind-key -T copy-mode-emacs WheelUpPane select-pane \; send-keys -X -N 5 scroll-up \; \
+    bind-key -T copy-mode-emacs WheelDownPane select-pane \; send-keys -X -N 5 scroll-down \; \
+    bind-key -T copy-mode-emacs M-w send-keys -X copy-pipe-and-cancel \; \
+    bind-key -T copy-mode-emacs C-w send-keys -X copy-pipe-and-cancel \; \
+    bind-key -n F12 copy-mode -u \; \
+    bind-key -n F2 copy-mode -u \; \
+    bind-key -n S-PPage copy-mode -u \; \
+    bind-key -n PPage copy-mode -u \; \
+    bind-key -n PageUp copy-mode -u \; \
+    bind-key -n M-PPage copy-mode -u \; \
+    bind-key -T copy-mode-emacs q send-keys -X cancel \; \
+    bind-key -T copy-mode-emacs Escape send-keys -X cancel \; \
+    bind-key -T copy-mode-emacs PPage send-keys -X page-up \; \
+    bind-key -T copy-mode-emacs NPage send-keys -X page-down \; \
+    bind-key -T copy-mode-emacs PageUp send-keys -X page-up \; \
+    bind-key -T copy-mode-emacs PageDown send-keys -X page-down
+}
+
+# Interactive fzf session selector / creator
+pick_session() {
+  if ! command -v tmux &>/dev/null; then
+    echo "Error: tmux is not installed or not in PATH." >&2
+    exit 1
+  fi
+
+  if ! command -v fzf &>/dev/null; then
+    echo "fzf not found; defaulting to '$DEFAULT_SESSION'" >&2
+    attach_session "$DEFAULT_SESSION"
+    return
+  fi
+
+  local existing chosen
+  existing=$(tmux -L "$SOCKET" list-sessions -F "#{session_name}" 2>/dev/null || true)
+
+  chosen=$( ( [[ -n "$existing" ]] && echo "$existing" || echo "$DEFAULT_SESSION" ) \
+    | sort -u \
+    | fzf --prompt="tmx ($SOCKET) > " --print-query \
+    | tail -1 )
+
+  if [[ -n "$chosen" ]]; then
+    attach_session "$chosen"
+  fi
+}
+
+# Kill sessions (named, 'all', or interactive multi-select fzf)
+kill_sessions() {
+  if ! command -v tmux &>/dev/null; then
+    echo "Error: tmux is not installed or not in PATH." >&2
+    exit 1
+  fi
+
+  if [[ $# -gt 0 ]]; then
+    for target in "$@"; do
+      if [[ "$target" == "all" ]]; then
+        tmux -L "$SOCKET" kill-server 2>/dev/null || true
+        echo "Killed all headless sessions on socket '$SOCKET'."
+        return
+      else
+        if tmux -L "$SOCKET" kill-session -t "$target" 2>/dev/null; then
+          echo "Killed session: $target"
+        else
+          echo "Session not found on socket '$SOCKET': $target" >&2
+        fi
+      fi
+    done
+  else
+    if ! command -v fzf &>/dev/null; then
+      echo "Usage: tmx kill <session-name...> | all" >&2
+      exit 1
+    fi
+
+    local selected
+    selected=$(tmux -L "$SOCKET" list-sessions -F "#{session_name}	(#{session_windows} w, #{?session_attached,attached,idle})" 2>/dev/null \
+      | fzf -m --prompt="Select sessions to kill (TAB to multi-select) > ") || return 0
+
+    if [[ -n "$selected" ]]; then
+      while IFS= read -r name; do
+        [[ -z "$name" ]] && continue
+        if tmux -L "$SOCKET" kill-session -t "$name" 2>/dev/null; then
+          echo "Killed session: $name"
+        fi
+      done < <(echo "$selected" | awk '{print $1}')
+    fi
+  fi
+}
+
+# Detach current client
+detach_client() {
+  if ! command -v tmux &>/dev/null; then
+    echo "Error: tmux is not installed or not in PATH." >&2
+    exit 1
+  fi
+  tmux -L "$SOCKET" detach-client
+}
+
+# Print help message
+show_help() {
+  cat <<EOF
+Usage: tmx [command | session-name]
+
+A lightweight launcher for minimal, headless tmux sessions designed for remote SSH use.
+
+Commands:
+  (none)              Attach or create the default session ('$DEFAULT_SESSION')
+  <name>              Attach or create a named session '<name>'
+  pick | select       Interactive fzf session picker / creator
+  ls | list           List active session names (machine-readable)
+  status | ps         Display detailed session status (windows, attached status)
+  kill [name...|all]  Kill specified session(s), all sessions, or open fzf multi-select
+  detach | d          Detach the active client from inside the session
+  -h | --help | help  Show this help message
+
+Environment Variables:
+  TMX_SOCKET          Tmux socket name (default: '$SOCKET')
+  TMX_DEFAULT_SESSION Default session name (default: '$DEFAULT_SESSION')
+EOF
+}
+
+# --- CLI Routing ---
+cmd="${1:-}"
+
+case "$cmd" in
+  ls|list)
+    if command -v tmux &>/dev/null; then
+      tmux -L "$SOCKET" list-sessions -F "#{session_name}" 2>/dev/null || true
+    fi
+    ;;
+
+  status|ps)
+    if command -v tmux &>/dev/null; then
+      tmux -L "$SOCKET" list-sessions -F "#{session_name}	#{session_windows} windows	#{?session_attached,(attached),(idle)}	#{session_activity_string}" 2>/dev/null \
+        || echo "No active headless sessions on socket '$SOCKET'."
+    else
+      echo "Error: tmux is not installed." >&2
+      exit 1
+    fi
+    ;;
+
+  pick|select)
+    pick_session
+    ;;
+
+  kill|rm)
+    shift || true
+    kill_sessions "$@"
+    ;;
+
+  copy|c|scroll)
+    if command -v tmux &>/dev/null; then
+      tmux -L "$SOCKET" copy-mode -u
+    fi
+    ;;
+
+  detach|d)
+    detach_client
+    ;;
+
+  -h|--help|help)
+    show_help
+    ;;
+
+  "")
+    attach_session "$DEFAULT_SESSION"
+    ;;
+
+  *)
+    attach_session "$cmd"
+    ;;
+esac
