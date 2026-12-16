@@ -13,17 +13,19 @@ for line in (tmux list-panes -t "$wid" -F "#{pane_dead}|#{pane_current_command}|
         continue
     end
 
-    switch "$title"
-        case '⚡ π [*'
-            set -a symbols '⚡'
-        case '× π [*'
-            set -a symbols '×'
-        case '\? π [*'
-            set -a symbols '?'
-        case '✓ π [*'
-            set -a symbols '✓'
-        case 'π [*'
-            set -a symbols 'π'
+    if test (string sub -l 5 -- "$title") = '? π ['
+        set -a symbols '?'
+    else
+        switch "$title"
+            case '⚡ π [*'
+                set -a symbols '⚡'
+            case '× π [*'
+                set -a symbols '×'
+            case '✓ π [*'
+                set -a symbols '✓'
+            case 'π [*'
+                set -a symbols 'π'
+        end
     end
 end
 

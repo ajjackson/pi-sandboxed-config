@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -29,10 +29,11 @@ printf '%s\\n' "$*" >> "${logFile}"
   chmodSync(mockTmux, 0o755);
 
   try {
-    execFileSync(scriptPath, ["@4"], {
+    execFileSync("fish", ["--no-config", scriptPath, "@4"], {
       env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}`, LC_ALL: "C.UTF-8" },
       encoding: "utf8",
     });
+    if (!existsSync(logFile)) return [];
     const content = readFileSync(logFile, "utf8").trim();
     return content ? content.split("\n") : [];
   } finally {
