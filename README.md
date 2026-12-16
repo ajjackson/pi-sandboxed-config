@@ -22,10 +22,14 @@ This project uses the native `pi-coding-agent` structure which is automatically 
 ```text
 pi-sandboxed-config/
 ├── Containerfile         # Sandboxed environment builder
-├── justfile              # Automation tasks (build, install, root commands)
-├── pi-launch             # Python launcher CLI (argparse-based wrapper)
+├── justfile              # Automation tasks (build, install, test, root commands)
 ├── dotenv.example        # Env configuration template (GCP project, region)
 ├── README.md
+├── bin/
+│   ├── pi-launch         # Python launcher CLI (argparse-based wrapper)
+│   └── pi-status.sh      # Host tmux helper aggregating pi pane titles per window
+├── extensions/           # Built-in container extensions (container-info, etc.)
+├── tests/                # Unit tests (run via `just test`)
 └── .pi/                  # The native project configuration directory
     ├── settings.json     # Custom agent settings and model parameters
     ├── SYSTEM.md         # Custom preamble loaded on startup
@@ -337,4 +341,60 @@ pi-launch -p ~/projects/my-new-task -r
 
 1. Pi will display an interactive terminal list of your previous sessions in that workspace.
 2. Select the session you want to restore and hit **Enter** to resume!
+
+### tmux Tab Status Indicators
+
+The `container-info` extension publishes agent lifecycle state into the terminal title via `OSC 0` without modifying `tmux` session or tab names:
+
+- `⚡` — working (agent running a turn)
+- `✓` — done (completed cleanly, waiting for your next input)
+- `×` — error (last assistant turn ended with an error)
+- `?` — blocked (extension/tool dialog waiting for input)
+- `π` — idle (session open, no unread result)
+
+When multiple `pi` panes share one `tmux` tab, their badges are joined with `|` in pane order (for example `⚡|π`).
+
+#### 1. Host `tmux.conf` Integration
+
+Running `just install` installs `pi-status.sh` to `~/.local/bin/pi-status.sh`. Add the following block to your host `~/.config/tmux/tmux.conf` (or `~/.tmux.conf`). The `-x` guard makes it a silent no-op on machines where `pi-status.sh` is not installed, so it is safe to share in a general dotfiles repo:
+
+```tmux
+# Example tab styles (adjust fg=brightwhite / fg=blue below to match your theme)
+set -g window-status-style bg=blue,fg=brightwhite
+set -g window-status-current-style bg=brightwhite,fg=blue
+
+set -g window-status-format "#I:#{?@pi_status_inactive,#{@pi_status_inactive} ,}#W#{?window_flags,#{window_flags}, }"
+set -g window-status-current-format "#I:#{?@pi_status_active,#{@pi_status_active} ,}#W#{?window_flags,#{window_flags}, }"
+
+# Aggregate containerized pi pane statuses per window into @pi_status (requires tmux 3.2+)
+set-hook -g pane-title-changed 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status.sh\" ]; then \"\$HOME/.local/bin/pi-status.sh\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
+set-hook -g after-kill-pane 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status.sh\" ]; then \"\$HOME/.local/bin/pi-status.sh\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
+set-hook -g pane-died 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status.sh\" ]; then \"\$HOME/.local/bin/pi-status.sh\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
+set-hook -g pane-exited 'run-shell -b "if [ -x \"\$HOME/.local/bin/pi-status.sh\" ]; then \"\$HOME/.local/bin/pi-status.sh\" #{?hook_window,#{hook_window},#{window_id}}; fi"'
+```
+
+#### 2. Nested / Remote `tmux` Requirements
+
+If you run `pi-launch` inside a nested remote `tmux` session (for example, over SSH for session persistence), the inner `tmux` server must forward `#{pane_title}` to the outer SSH PTY:
+
+- **As `tmux.conf` lines** (on the remote host):
+  ```tmux
+  set -g set-titles on
+  set -g set-titles-string "#{pane_title}"
+  set -as terminal-features ',*:title'
+
+  # Optional: keep the remote tmux session visually invisible
+  set -g status off
+  set -g pane-border-status off
+  ```
+
+- **As `tmux` CLI `set` flags** (for headless wrapper scripts):
+  ```bash
+  tmux new-session -A -s "$session" \; \
+    set -g status off \; \
+    set -g pane-border-status off \; \
+    set -g set-titles on \; \
+    set -g set-titles-string "#{pane_title}" \; \
+    set -as terminal-features ',*:title'
+  ```
 
