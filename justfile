@@ -7,6 +7,7 @@ default:
 # Run unit tests
 test:
     node --test tests/*.test.ts
+    python3 -m unittest discover -s tests -p "test_*.py"
 
 # Build the Podman container image (native architecture)
 build:

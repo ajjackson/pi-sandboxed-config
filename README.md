@@ -23,7 +23,7 @@ This project uses the native `pi-coding-agent` structure which is automatically 
 pi-sandboxed-config/
 ├── Containerfile         # Sandboxed environment builder
 ├── justfile              # Automation tasks (build, install, test, root commands)
-├── dotenv.example        # Env configuration template (GCP project, region)
+├── dotenv.example        # Env configuration template (provider settings)
 ├── README.md
 ├── bin/
 │   ├── pi-launch         # Python launcher CLI (argparse-based wrapper)
@@ -82,6 +82,8 @@ Clone this repository to your machine, navigate to the folder, and install:
 just build
 
 # Install the pi-launch script to ~/.local/bin and generate configurations
+# The GCP credentials path is optional; omit it to use OpenRouter with
+# OPENROUTER_API_KEY from your host environment or ~/.config/pi-launcher/.env
 # Replace /path/to/credentials.json with your actual GCP service account JSON key file
 just install /path/to/credentials.json
 ```
@@ -93,16 +95,26 @@ The installer will:
 
 Ensure that `~/.local/bin` is in your system `PATH`.
 
-### 3. Add Google Vertex Settings
+### 3. Configure Provider Settings
 Open your global config env file:
 ```bash
 nano ~/.config/pi-launcher/.env
 ```
-Fill in your Google Cloud Project ID and Region:
+
+Vertex mode activates automatically when the configured GCP credentials file is non-empty valid JSON with recognized credential fields (service account `private_key`/`client_email` or user ADC `refresh_token`/`client_id`) and `GOOGLE_CLOUD_PROJECT` is set to a real project ID (not the `your-gcp-project-id` placeholder):
 ```bash
-GOOGLE_CLOUD_PROJECT=your-gcp-project-id
+GOOGLE_CLOUD_PROJECT=my-gcp-project
 GOOGLE_CLOUD_LOCATION=us-central1
 ```
+
+To use OpenRouter, provide `OPENROUTER_API_KEY` in the host environment or in `~/.config/pi-launcher/.env` (host environment takes precedence) and leave GCP credentials unset or invalid. The launcher starts in OpenRouter mode automatically, forwards the key, hides Vertex models, and uses OpenRouter defaults for Pi, `pi-blackhole`, and `web-search`:
+```bash
+OPENROUTER_API_KEY=sk-or-...
+# Optional: override the default OpenRouter model slug
+OPENROUTER_DEFAULT_MODEL=~google/gemini-helium-latest
+```
+
+When both valid Google Vertex credentials and `OPENROUTER_API_KEY` are present, Vertex mode is selected and `OPENROUTER_API_KEY` is still forwarded. Use `pi-launch -- --provider openrouter --model ...` for a one-off OpenRouter session on a Vertex-configured machine.
 
 ---
 
@@ -163,7 +175,7 @@ pi-launch -p ~/projects/my-new-task
 * `-C`, `--nested-containers`, `--podman`: Enable nested rootless Podman inside the sandbox (mounts `/dev/fuse` and unmasks `/proc`) for running containerized unit tests.
 * `-n`, `--name`: Custom container name. Defaults to `pi-{project_name}` (or `pi-{project_name}-amd64` when using `-a`), auto-incrementing (`-2`, `-3`) if already running.
 * `-i`, `--inspect`: Path to a read-only directory on the host to mount under `/inspect/<basename>` inside the sandbox (can be specified multiple times).
-* `-c`, `--gcp-creds`: Override path to Google Vertex credentials JSON.
+* `-c`, `--gcp-creds`: Override path to Google Vertex credentials JSON. Required only for Vertex mode; without valid Vertex credentials the launcher starts in OpenRouter mode.
 * `--port SPEC`: Publish a port. `SPEC` is `N` (single port), `N-M` (inclusive range), `HOST:CONTAINER` (mapping) or `ADDR:HOST:CONTAINER` (mapping on one IPv4 host address). Without an address the port uses `127.0.0.1`, or `0.0.0.0` with `--public`. Can be specified multiple times. When given, only these ports are published. See [Serving Web Apps from the Sandbox](#serving-web-apps-from-the-sandbox).
 * `--public`: Publish ports without an explicit address on `0.0.0.0`, so they are reachable from the network. Ports given as `ADDR:HOST:CONTAINER` keep their address. Cannot be combined with `--no-ports`.
 * `--no-ports`: Publish no ports and set no `PI_PORTS`, `PI_PORT_MAP`, `PI_PORT_HOSTS` or `PI_VIS_BIND` variables. Cannot be combined with `--port` or `--public`.
@@ -171,7 +183,7 @@ pi-launch -p ~/projects/my-new-task
 ### What happens behind the scenes:
 1. `pi-launch` checks if your selected directory exists. If not, it creates it.
 2. If the directory is empty, it runs `git worktree add --detach <path> HEAD` on the host to check out a clean copy of your config repo.
-3. It spawns the Podman sandbox, mounting the workspace to `/workspace` and your Google key read-only.
+3. It spawns the Podman sandbox, mounting the workspace to `/workspace`, then mounts the active provider's credentials and generated runtime configs read-only (Vertex credentials plus Vertex/OpenRouter defaults, or OpenRouter credentials/configs with Vertex models hidden).
 4. It passes `--approve` to Pi, making it automatically trust the workspace and load the custom preambles, custom prompt commands, extensions, and skills from `.pi/`.
 5. Any additional arguments you pass to `pi-launch` (such as `pi-launch -- --offline`) are forwarded directly to Pi.
 

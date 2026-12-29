@@ -42,13 +42,16 @@ import type {
 import {
 	ALL_MODELS,
 	getModelById,
-	hasAdcCredentials,
 	loadConfig,
 	resolveProjectId,
 	type StreamOptions,
 	streamVertex,
 	type VertexModelConfig,
 } from "@lhl/pi-vertex";
+import {
+	hasValidAdcCredentials,
+	resolveAdcCredentialsPath,
+} from "./credentials.ts";
 
 export interface VertexFilterConfig {
 	/** Model publishers to exclude (e.g. "xai", "anthropic", "google") */
@@ -191,6 +194,10 @@ function loadFilterConfig(cwd: string): VertexFilterConfig {
 	return DEFAULT_FILTER;
 }
 
+function hasAdcCredentials(config = loadConfig()): boolean {
+	return hasValidAdcCredentials(resolveAdcCredentialsPath(config));
+}
+
 function matchesFilter(
 	model: VertexModelConfig,
 	filter: VertexFilterConfig,
@@ -244,7 +251,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	const projectId = resolveProjectId();
-	if (!projectId || !hasAdcCredentials()) {
+	if (!projectId || !hasAdcCredentials(config)) {
 		return;
 	}
 
