@@ -75,7 +75,7 @@ install default_credentials_path="":
     if [ ! -f "$CONFIG_DIR/.env" ]; then
         cp dotenv.example "$CONFIG_DIR/.env"
         echo "Created user environment file template: $CONFIG_DIR/.env"
-        echo "Please open this file and configure your GOOGLE_CLOUD_PROJECT ID."
+        echo "Next: configure a model provider (see README.md)."
     else
         echo "User environment file already exists, skipping: $CONFIG_DIR/.env"
     fi

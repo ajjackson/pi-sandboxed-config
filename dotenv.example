@@ -1,24 +1,13 @@
 # Template for pi-launcher environment configuration
 # Copy this to ~/.config/pi-launcher/.env and fill in your details
 
-# Optional OpenRouter API key. Used for OpenRouter mode when no valid Google
-# Vertex credentials are configured, and forwarded in Vertex mode when present.
-# Can also be set in the host environment; the host value takes precedence.
-OPENROUTER_API_KEY=
-
-# Google Cloud Project ID (required only for Vertex mode; leave the placeholder
-# or unset to start in OpenRouter mode)
+# Google Cloud project and location for Vertex AI and pi-anthropic-vertex.
+# Set the credentials JSON path in ~/.config/pi-launcher/config.json, not here.
 GOOGLE_CLOUD_PROJECT=your-gcp-project-id
-
-# Your preferred Google Cloud region/location (e.g., us-central1)
 GOOGLE_CLOUD_LOCATION=us-central1
 
-# Default model provider to use with Pi
-DEFAULT_PROVIDER=google-vertex
+# OpenRouter API key. A host environment value takes precedence over this file.
+OPENROUTER_API_KEY=
 
-# Default model ID to use with Pi
-DEFAULT_MODEL=gemini-3.8-flash
-
-# Optional default OpenRouter model for OpenRouter mode (must look like an
-# OpenRouter slug, e.g. ~google/gemini-helium-latest)
+# Optional OpenRouter model override.
 # OPENROUTER_DEFAULT_MODEL=~google/gemini-helium-latest
