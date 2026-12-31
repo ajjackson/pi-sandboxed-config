@@ -67,8 +67,10 @@ class ProviderMode(str, Enum):
 
 
 OPENROUTER_API_KEY_ENV = "OPENROUTER_API_KEY"
+OPENROUTER_DEFAULT_MODEL_ENV = "OPENROUTER_DEFAULT_MODEL"
+OPENROUTER_WORKER_MODEL_ENV = "OPENROUTER_WORKER_MODEL"
 DEFAULT_OPENROUTER_MODEL = "mistralai/mistral-5-flash"
-OPENROUTER_TASK_MODEL = "mistralai/mistral-5-nano"
+DEFAULT_OPENROUTER_WORKER_MODEL = "mistralai/mistral-5-nano"
 
 VERTEX_AUTH_CONFIG = {
     "google-vertex": {"type": "api_key", "key": "gcp-vertex-credentials"}
@@ -123,35 +125,38 @@ VERTEX_BLACKHOLE_CONFIG = {
     ],
 }
 
-OPENROUTER_BLACKHOLE_CONFIG = {
-    "compaction": "manual",
-    "compactionEngine": "blackhole",
-    "memory": True,
-    "sessionFallback": False,
-    "model": {
-        "provider": "openrouter",
-        "id": OPENROUTER_TASK_MODEL,
-        "thinking": "low",
-    },
-    "observerModel": {
-        "provider": "openrouter",
-        "id": OPENROUTER_TASK_MODEL,
-        "thinking": "low",
-    },
-    "observerFallbackModels": [],
-    "reflectorModel": {
-        "provider": "openrouter",
-        "id": OPENROUTER_TASK_MODEL,
-        "thinking": "low",
-    },
-    "reflectorFallbackModels": [],
-    "dropperModel": {
-        "provider": "openrouter",
-        "id": OPENROUTER_TASK_MODEL,
-        "thinking": "low",
-    },
-    "dropperFallbackModels": [],
-}
+
+def openrouter_blackhole_config(worker_model: str) -> dict[str, Any]:
+    return {
+        "compaction": "manual",
+        "compactionEngine": "blackhole",
+        "memory": True,
+        "sessionFallback": False,
+        "model": {
+            "provider": "openrouter",
+            "id": worker_model,
+            "thinking": "low",
+        },
+        "observerModel": {
+            "provider": "openrouter",
+            "id": worker_model,
+            "thinking": "low",
+        },
+        "observerFallbackModels": [],
+        "reflectorModel": {
+            "provider": "openrouter",
+            "id": worker_model,
+            "thinking": "low",
+        },
+        "reflectorFallbackModels": [],
+        "dropperModel": {
+            "provider": "openrouter",
+            "id": worker_model,
+            "thinking": "low",
+        },
+        "dropperFallbackModels": [],
+    }
+
 
 VERTEX_WEB_SEARCH_CONFIG = {
     "fetch": {
@@ -160,12 +165,14 @@ VERTEX_WEB_SEARCH_CONFIG = {
     }
 }
 
-OPENROUTER_WEB_SEARCH_CONFIG = {
-    "fetch": {
-        "answerProvider": "openrouter",
-        "answerModel": OPENROUTER_TASK_MODEL,
+
+def openrouter_web_search_config(worker_model: str) -> dict[str, Any]:
+    return {
+        "fetch": {
+            "answerProvider": "openrouter",
+            "answerModel": worker_model,
+        }
     }
-}
 
 
 def _nonempty_string(value: object) -> TypeGuard[str]:
@@ -228,7 +235,7 @@ def resolve_openrouter_api_key(
 
 
 def forwarded_env(env_vars: Mapping[str, str]) -> dict[str, str]:
-    """Return values not already resolved and forwarded separately by the launcher."""
+    """Return environment values except the API key handled separately."""
     return {
         key: value for key, value in env_vars.items() if key != OPENROUTER_API_KEY_ENV
     }
@@ -250,13 +257,22 @@ class RuntimeConfig:
     mode: ProviderMode
     filename: str
     container_path: str
-    data: dict[str, Any]
+    data: dict[str, Any] | Callable[[str], dict[str, Any]]
     permissions: int = 0o644
 
-    def write(self, config_dir: Path) -> Path:
+    def write(
+        self,
+        config_dir: Path,
+        openrouter_worker_model: str = DEFAULT_OPENROUTER_WORKER_MODEL,
+    ) -> Path:
+        data = (
+            self.data
+            if isinstance(self.data, dict)
+            else self.data(openrouter_worker_model)
+        )
         path = config_dir / self.filename
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.data, indent=2) + "\n", encoding="utf-8")
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         path.chmod(self.permissions)
         return path
 
@@ -289,7 +305,7 @@ RUNTIME_CONFIGS: dict[str, tuple[RuntimeConfig, ...]] = {
             mode=ProviderMode.OPENROUTER,
             filename="pi-blackhole-config.json",
             container_path="/home/pi/.pi/agent/pi-blackhole/pi-blackhole-config.json",
-            data=OPENROUTER_BLACKHOLE_CONFIG,
+            data=openrouter_blackhole_config,
         ),
     ),
     "web_search": (
@@ -303,7 +319,7 @@ RUNTIME_CONFIGS: dict[str, tuple[RuntimeConfig, ...]] = {
             mode=ProviderMode.OPENROUTER,
             filename="web-search.json",
             container_path="/home/pi/.pi/agent/web-search.json",
-            data=OPENROUTER_WEB_SEARCH_CONFIG,
+            data=openrouter_web_search_config,
         ),
     ),
 }
@@ -321,10 +337,11 @@ def _runtime_config(name: str, mode: ProviderMode) -> RuntimeConfig:
 def generate_runtime_configs(
     config_dir: Path,
     mode: ProviderMode,
+    openrouter_worker_model: str = DEFAULT_OPENROUTER_WORKER_MODEL,
 ) -> dict[str, Path]:
     """Write the runtime configs relevant to the selected provider mode."""
     return {
-        name: _runtime_config(name, mode).write(config_dir)
+        name: _runtime_config(name, mode).write(config_dir, openrouter_worker_model)
         for name in RUNTIME_CONFIG_NAMES[mode]
     }
 
@@ -395,11 +412,21 @@ def _looks_like_openrouter_slug(value: str) -> bool:
     )
 
 
+def resolve_openrouter_worker_model(
+    env_vars: Mapping[str, str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    configured = _resolve_env_value(OPENROUTER_WORKER_MODEL_ENV, environ, env_vars)
+    if _looks_like_openrouter_slug(configured):
+        return configured
+    return DEFAULT_OPENROUTER_WORKER_MODEL
+
+
 def resolve_default_openrouter_model(
     env_vars: Mapping[str, str] | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> str:
-    explicit = _resolve_env_value("OPENROUTER_DEFAULT_MODEL", environ, env_vars)
+    explicit = _resolve_env_value(OPENROUTER_DEFAULT_MODEL_ENV, environ, env_vars)
     if _looks_like_openrouter_slug(explicit):
         return explicit
     default_provider = _resolve_env_value("DEFAULT_PROVIDER", environ, env_vars)
@@ -1233,6 +1260,7 @@ def main() -> None:
     openrouter_api_key = resolve_openrouter_api_key(
         environ=os.environ, env_vars=env_vars
     )
+    openrouter_worker_model = resolve_openrouter_worker_model(env_vars=env_vars)
 
     # Resolve published ports before creating a worktree or starting a container
     project_path = Path(args.project_dir).resolve()
@@ -1298,7 +1326,9 @@ def main() -> None:
 
     runtime_config_dir = tempfile.TemporaryDirectory(prefix="pi-launch-")
     try:
-        runtime_configs = generate_runtime_configs(Path(runtime_config_dir.name), mode)
+        runtime_configs = generate_runtime_configs(
+            Path(runtime_config_dir.name), mode, openrouter_worker_model
+        )
 
         # Base Podman run structure
         podman_cmd = [

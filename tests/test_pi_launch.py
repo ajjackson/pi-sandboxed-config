@@ -132,6 +132,41 @@ class OpenRouterKeyTests(unittest.TestCase):
         )
 
 
+class WorkerModelTests(unittest.TestCase):
+    def test_worker_model_defaults_to_nano(self):
+        self.assertEqual(
+            pi_launch.resolve_openrouter_worker_model(env_vars={}, environ={}),
+            "mistralai/mistral-5-nano",
+        )
+
+    def test_worker_model_resolution_prefers_host_environment(self):
+        self.assertEqual(
+            pi_launch.resolve_openrouter_worker_model(
+                env_vars={"OPENROUTER_WORKER_MODEL": "file/worker-model"},
+                environ={"OPENROUTER_WORKER_MODEL": "host/worker-model"},
+            ),
+            "host/worker-model",
+        )
+
+    def test_worker_model_resolution_uses_env_file(self):
+        self.assertEqual(
+            pi_launch.resolve_openrouter_worker_model(
+                env_vars={"OPENROUTER_WORKER_MODEL": "file/worker-model"},
+                environ={},
+            ),
+            "file/worker-model",
+        )
+
+    def test_invalid_worker_model_uses_default(self):
+        self.assertEqual(
+            pi_launch.resolve_openrouter_worker_model(
+                env_vars={"OPENROUTER_WORKER_MODEL": "not-a-slug"},
+                environ={},
+            ),
+            "mistralai/mistral-5-nano",
+        )
+
+
 class ProjectModelsTests(unittest.TestCase):
     def test_project_models_are_mounted_regardless_of_provider_content(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -223,6 +258,33 @@ class RuntimeConfigTests(unittest.TestCase):
                         "answerModel": "mistralai/mistral-5-nano",
                     }
                 },
+            )
+
+    def test_openrouter_worker_model_override_updates_task_configs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker_model = "mistralai/mistral-5-flash"
+            paths = pi_launch.generate_runtime_configs(
+                Path(tmp), OPENROUTER, worker_model
+            )
+            blackhole = json.loads(paths["blackhole"].read_text(encoding="utf-8"))
+            for key in ("model", "observerModel", "reflectorModel", "dropperModel"):
+                self.assertEqual(blackhole[key]["id"], worker_model)
+            self.assertEqual(
+                json.loads(paths["web_search"].read_text(encoding="utf-8")),
+                {
+                    "fetch": {
+                        "answerProvider": "openrouter",
+                        "answerModel": worker_model,
+                    }
+                },
+            )
+
+            default_paths = pi_launch.generate_runtime_configs(Path(tmp), OPENROUTER)
+            default_blackhole = json.loads(
+                default_paths["blackhole"].read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                default_blackhole["model"]["id"], "mistralai/mistral-5-nano"
             )
 
     def test_build_provider_args_for_vertex_mode(self):

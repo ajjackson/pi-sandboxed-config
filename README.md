@@ -74,11 +74,14 @@ Set your API key in the host environment or in `~/.config/pi-launcher/.env`:
 OPENROUTER_API_KEY=sk-or-...
 ```
 
-A value in the host environment takes precedence over the `.env` file. The default main model is `mistralai/mistral-5-flash`; Blackhole and web-search tasks use `mistralai/mistral-5-nano`. To use a different main model, set:
+A value in the host environment takes precedence over the `.env` file. The default main model is `mistralai/mistral-5-flash`; Blackhole and web-search tasks use `mistralai/mistral-5-nano`. Override the main and shared worker models independently:
 
 ```bash
 OPENROUTER_DEFAULT_MODEL=<provider>/<model>
+OPENROUTER_WORKER_MODEL=<provider>/<model>
 ```
+
+`OPENROUTER_WORKER_MODEL` applies to both Blackhole and web-search. Project-local Blackhole configuration takes precedence over the generated worker default.
 
 #### Other Providers
 
