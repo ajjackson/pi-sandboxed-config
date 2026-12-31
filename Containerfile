@@ -144,9 +144,8 @@ RUN PI_MARIMO_SHA=7dcb9f65ae7841e00802fa0fce01c24c64b1b3e1 \
 RUN echo '{"defaultProvider":"google-vertex","defaultModel":"gemini-3.8-flash","packages":["npm:pi-blackhole","npm:pi-openspec-status","npm:pi-web-access","npm:@twogiants/pi-anthropic-vertex","local:/home/pi/.pi/agent/extensions/pi-vertex-filter","local:/home/pi/.pi/agent/extensions/container-info","local:/home/pi/.pi/agent/extensions/openspec-autocomplete","local:/home/pi/.pi/agent/extensions/pi-marimo","local:/home/pi/.pi/agent/extensions/prompt-keybindings"]}' > /home/pi/.pi/agent/settings.json \
  && echo '{"app.thinking.toggle":["ctrl+shift+t","alt+shift+t"]}' > /home/pi/.pi/agent/keybindings.json
 
-# Create fake api_key for benefit of extensions that don't know about GCP authentication:
-# (pi recognises this sentinel and will fall back to appropriate system)
-RUN echo '{"google-vertex":{"type":"api_key","key":"gcp-vertex-credentials"}}' > /home/pi/.pi/agent/auth.json \
+# Leave auth.json empty so pi-launch can mount provider-specific credentials at runtime.
+RUN echo '{}' > /home/pi/.pi/agent/auth.json \
  && chmod 600 /home/pi/.pi/agent/auth.json
 
 # Pre-configure pi-web-access defaults (cheap model for fetch_content answer mode)
