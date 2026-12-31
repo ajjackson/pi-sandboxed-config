@@ -74,10 +74,10 @@ Set your API key in the host environment or in `~/.config/pi-launcher/.env`:
 OPENROUTER_API_KEY=sk-or-...
 ```
 
-A value in the host environment takes precedence over the `.env` file. To override the default model, set:
+A value in the host environment takes precedence over the `.env` file. The default main model is `mistralai/mistral-5-flash`; Blackhole and web-search tasks use `mistralai/mistral-5-nano`. To use a different main model, set:
 
 ```bash
-OPENROUTER_DEFAULT_MODEL=~google/gemini-helium-latest
+OPENROUTER_DEFAULT_MODEL=<provider>/<model>
 ```
 
 #### Other Providers

@@ -9,9 +9,11 @@ import socket
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple, TypeGuard, cast
 
 # Standard locations
 CONFIG_DIR = Path.home() / ".config" / "pi-launcher"
@@ -19,7 +21,7 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 ENV_FILE = CONFIG_DIR / ".env"
 
 
-def load_config():
+def load_config() -> dict[str, Any]:
     if not CONFIG_FILE.exists():
         print(
             f"Error: Launcher configuration not found at {CONFIG_FILE}.",
@@ -31,39 +33,42 @@ def load_config():
         )
         sys.exit(1)
     try:
-        with open(CONFIG_FILE, "r") as fd_config:
-            return json.load(fd_config)
+        data: Any = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as err:
         print(f"Error reading configuration: {err}", file=sys.stderr)
         sys.exit(1)
+    if not isinstance(data, dict):
+        print(
+            f"Error reading configuration: expected a JSON object in {CONFIG_FILE}.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    return cast(dict[str, Any], data)
 
 
-def parse_env_file():
+def parse_env_file() -> dict[str, str]:
     if not ENV_FILE.exists():
         return {}
 
-    def _parse_line(line):
+    def _parse_line(line: str) -> tuple[str, str]:
         key, val = line.split("=", 1)
         return key.strip(), val.strip()
 
-    with ENV_FILE.open("r") as fd:
-        return dict(
-            _parse_line(line)
-            for line in fd
-            if "=" in line and not line.strip().startswith("#")
-        )
+    return dict(
+        _parse_line(line)
+        for line in ENV_FILE.read_text(encoding="utf-8").splitlines()
+        if "=" in line and not line.strip().startswith("#")
+    )
+
+
+class ProviderMode(str, Enum):
+    VERTEX = "vertex"
+    OPENROUTER = "openrouter"
 
 
 OPENROUTER_API_KEY_ENV = "OPENROUTER_API_KEY"
-FALLBACK_OPENROUTER_MODEL = "~google/gemini-helium-latest"
-VERTEX_ENV_NAMES = frozenset(
-    {
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "GOOGLE_CLOUD_PROJECT",
-        "GOOGLE_CLOUD_LOCATION",
-        "CLOUD_ML_REGION",
-    }
-)
+DEFAULT_OPENROUTER_MODEL = "mistralai/mistral-5-flash"
+OPENROUTER_TASK_MODEL = "mistralai/mistral-5-nano"
 
 VERTEX_AUTH_CONFIG = {
     "google-vertex": {"type": "api_key", "key": "gcp-vertex-credentials"}
@@ -125,25 +130,25 @@ OPENROUTER_BLACKHOLE_CONFIG = {
     "sessionFallback": False,
     "model": {
         "provider": "openrouter",
-        "id": "google/gemini-3.5-flash-lite",
+        "id": OPENROUTER_TASK_MODEL,
         "thinking": "low",
     },
     "observerModel": {
         "provider": "openrouter",
-        "id": "google/gemini-3.5-flash-lite",
-        "thinking": "minimal",
+        "id": OPENROUTER_TASK_MODEL,
+        "thinking": "low",
     },
     "observerFallbackModels": [],
     "reflectorModel": {
         "provider": "openrouter",
-        "id": "google/gemini-3.5-flash-lite",
+        "id": OPENROUTER_TASK_MODEL,
         "thinking": "low",
     },
     "reflectorFallbackModels": [],
     "dropperModel": {
         "provider": "openrouter",
-        "id": "google/gemini-3.5-flash-lite",
-        "thinking": "minimal",
+        "id": OPENROUTER_TASK_MODEL,
+        "thinking": "low",
     },
     "dropperFallbackModels": [],
 }
@@ -158,16 +163,18 @@ VERTEX_WEB_SEARCH_CONFIG = {
 OPENROUTER_WEB_SEARCH_CONFIG = {
     "fetch": {
         "answerProvider": "openrouter",
-        "answerModel": "google/gemini-3.5-flash-lite",
+        "answerModel": OPENROUTER_TASK_MODEL,
     }
 }
 
 
-def _nonempty_string(value):
+def _nonempty_string(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
 
 
-def validate_gcp_credentials(credentials_path):
+def validate_gcp_credentials(
+    credentials_path: str | os.PathLike[str] | None,
+) -> bool:
     """Return True when credentials_path is a non-empty, valid Google credentials JSON."""
     if not credentials_path:
         return False
@@ -178,7 +185,7 @@ def validate_gcp_credentials(credentials_path):
         raw = path.read_text(encoding="utf-8")
         if not raw.strip():
             return False
-        data = json.loads(raw)
+        data: Any = json.loads(raw)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return False
     if not isinstance(data, dict):
@@ -192,19 +199,25 @@ def validate_gcp_credentials(credentials_path):
     return has_service_account or has_user_adc
 
 
-def is_real_gcp_project(project_id):
+def is_real_gcp_project(project_id: str | None) -> bool:
     """Return True when project_id is set and is not the example placeholder."""
     return _nonempty_string(project_id) and project_id.strip() != "your-gcp-project-id"
 
 
-def select_provider_mode(credentials_path, project_id):
+def select_provider_mode(
+    credentials_path: str | os.PathLike[str] | None,
+    project_id: str | None,
+) -> ProviderMode:
     """Select Vertex mode only for valid GCP credentials and a real project ID."""
     if validate_gcp_credentials(credentials_path) and is_real_gcp_project(project_id):
-        return "vertex"
-    return "openrouter"
+        return ProviderMode.VERTEX
+    return ProviderMode.OPENROUTER
 
 
-def resolve_openrouter_api_key(environ=None, env_vars=None):
+def resolve_openrouter_api_key(
+    environ: Mapping[str, str] | None = None,
+    env_vars: Mapping[str, str] | None = None,
+) -> str | None:
     """Resolve OPENROUTER_API_KEY from the host environment before .env values."""
     env = os.environ if environ is None else environ
     for source in (env, env_vars or {}):
@@ -214,82 +227,130 @@ def resolve_openrouter_api_key(environ=None, env_vars=None):
     return None
 
 
-def filter_forwarded_env(env_vars, mode):
-    """Remove keys handled explicitly or belonging to the inactive provider."""
+def forwarded_env(env_vars: Mapping[str, str]) -> dict[str, str]:
+    """Return values not already resolved and forwarded separately by the launcher."""
     return {
-        key: value
-        for key, value in env_vars.items()
-        if key != OPENROUTER_API_KEY_ENV
-        and not (mode == "openrouter" and key in VERTEX_ENV_NAMES)
+        key: value for key, value in env_vars.items() if key != OPENROUTER_API_KEY_ENV
     }
 
 
-def is_vertex_only_models_json(models_path):
-    """Return True when models.json declares only the google-vertex provider."""
-    path = Path(models_path)
-    try:
-        if not path.is_file():
-            return False
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return False
-    if not isinstance(data, dict):
-        return False
-    providers = data.get("providers")
-    if not isinstance(providers, dict) or not providers:
-        return False
-    return set(providers) == {"google-vertex"}
+def build_project_models_args(project_path: Path) -> list[str]:
+    """Mount project model settings whenever a models.json file is present."""
+    models_path = project_path / ".pi" / "models.json"
+    if not models_path.is_file():
+        return []
+    return [
+        "-v",
+        f"{models_path}:/home/pi/.pi/agent/models.json:ro,z",
+    ]
 
 
-def should_mount_project_models(models_path, mode):
-    """Return True when a project models.json should be mounted in this mode."""
-    path = Path(models_path)
-    if not path.exists():
-        return False
-    return not (mode == "openrouter" and is_vertex_only_models_json(path))
+@dataclass(frozen=True)
+class RuntimeConfig:
+    mode: ProviderMode
+    filename: str
+    container_path: str
+    data: dict[str, Any]
+    permissions: int = 0o644
+
+    def write(self, config_dir: Path) -> Path:
+        path = config_dir / self.filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self.data, indent=2) + "\n", encoding="utf-8")
+        path.chmod(self.permissions)
+        return path
 
 
-def _write_json_file(path, data, permissions):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    path.chmod(permissions)
+RUNTIME_CONFIGS: dict[str, tuple[RuntimeConfig, ...]] = {
+    "auth": (
+        RuntimeConfig(
+            mode=ProviderMode.VERTEX,
+            filename="auth.json",
+            container_path="/home/pi/.pi/agent/auth.json",
+            data=VERTEX_AUTH_CONFIG,
+            permissions=0o600,
+        ),
+        RuntimeConfig(
+            mode=ProviderMode.OPENROUTER,
+            filename="auth.json",
+            container_path="/home/pi/.pi/agent/auth.json",
+            data={},
+            permissions=0o600,
+        ),
+    ),
+    "blackhole": (
+        RuntimeConfig(
+            mode=ProviderMode.VERTEX,
+            filename="pi-blackhole-config.json",
+            container_path="/home/pi/.pi/agent/pi-blackhole/pi-blackhole-config.json",
+            data=VERTEX_BLACKHOLE_CONFIG,
+        ),
+        RuntimeConfig(
+            mode=ProviderMode.OPENROUTER,
+            filename="pi-blackhole-config.json",
+            container_path="/home/pi/.pi/agent/pi-blackhole/pi-blackhole-config.json",
+            data=OPENROUTER_BLACKHOLE_CONFIG,
+        ),
+    ),
+    "web_search": (
+        RuntimeConfig(
+            mode=ProviderMode.VERTEX,
+            filename="web-search.json",
+            container_path="/home/pi/.pi/agent/web-search.json",
+            data=VERTEX_WEB_SEARCH_CONFIG,
+        ),
+        RuntimeConfig(
+            mode=ProviderMode.OPENROUTER,
+            filename="web-search.json",
+            container_path="/home/pi/.pi/agent/web-search.json",
+            data=OPENROUTER_WEB_SEARCH_CONFIG,
+        ),
+    ),
+}
+
+RUNTIME_CONFIG_NAMES: dict[ProviderMode, tuple[str, ...]] = {
+    ProviderMode.VERTEX: ("auth", "blackhole", "web_search"),
+    ProviderMode.OPENROUTER: ("auth", "blackhole", "web_search"),
+}
 
 
-def generate_runtime_configs(config_dir, mode):
-    """Write mode-specific runtime JSON files and return their paths."""
-    if mode not in ("vertex", "openrouter"):
-        raise ValueError(f"Unsupported provider mode: {mode}")
-    config_dir = Path(config_dir)
-    config_dir.mkdir(parents=True, exist_ok=True)
-    paths = {
-        "auth": config_dir / "auth.json",
-        "blackhole": config_dir / "pi-blackhole-config.json",
-        "web_search": config_dir / "web-search.json",
+def _runtime_config(name: str, mode: ProviderMode) -> RuntimeConfig:
+    return next(config for config in RUNTIME_CONFIGS[name] if config.mode is mode)
+
+
+def generate_runtime_configs(
+    config_dir: Path,
+    mode: ProviderMode,
+) -> dict[str, Path]:
+    """Write the runtime configs relevant to the selected provider mode."""
+    return {
+        name: _runtime_config(name, mode).write(config_dir)
+        for name in RUNTIME_CONFIG_NAMES[mode]
     }
-    is_vertex = mode == "vertex"
-    _write_json_file(
-        paths["auth"],
-        VERTEX_AUTH_CONFIG if is_vertex else {},
-        0o600,
-    )
-    _write_json_file(
-        paths["blackhole"],
-        VERTEX_BLACKHOLE_CONFIG if is_vertex else OPENROUTER_BLACKHOLE_CONFIG,
-        0o644,
-    )
-    _write_json_file(
-        paths["web_search"],
-        VERTEX_WEB_SEARCH_CONFIG if is_vertex else OPENROUTER_WEB_SEARCH_CONFIG,
-        0o644,
-    )
-    return paths
 
 
-def build_provider_args(mode, gcp_creds_path, runtime_configs, openrouter_api_key):
+def _runtime_mount(
+    name: str,
+    mode: ProviderMode,
+    runtime_configs: Mapping[str, Path],
+) -> list[str]:
+    config = _runtime_config(name, mode)
+    return [
+        "-v",
+        f"{runtime_configs[name]}:{config.container_path}:ro,z",
+    ]
+
+
+def build_provider_args(
+    mode: ProviderMode,
+    gcp_creds_path: Path | None,
+    runtime_configs: Mapping[str, Path],
+    openrouter_api_key: str | None,
+) -> list[str]:
     """Build podman arguments for provider credentials, configs, and API key."""
-    args = []
-    if mode == "vertex":
-        if not gcp_creds_path:
+    args: list[str] = []
+    if mode is ProviderMode.VERTEX:
+        if gcp_creds_path is None:
             raise ValueError("Vertex mode requires a GCP credentials path")
         args += [
             "-v",
@@ -297,23 +358,24 @@ def build_provider_args(mode, gcp_creds_path, runtime_configs, openrouter_api_ke
             "-e",
             "GOOGLE_APPLICATION_CREDENTIALS=/secrets/gcp-credentials.json",
         ]
-    if mode == "vertex" or openrouter_api_key:
-        args += [
-            "-v",
-            f"{runtime_configs['auth']}:/home/pi/.pi/agent/auth.json:ro,z",
-        ]
-    args += [
-        "-v",
-        f"{runtime_configs['blackhole']}:/home/pi/.pi/agent/pi-blackhole/pi-blackhole-config.json:ro,z",
-        "-v",
-        f"{runtime_configs['web_search']}:/home/pi/.pi/agent/web-search.json:ro,z",
-    ]
+    for name in RUNTIME_CONFIG_NAMES[mode]:
+        if (
+            name == "auth"
+            and mode is not ProviderMode.VERTEX
+            and not openrouter_api_key
+        ):
+            continue
+        args += _runtime_mount(name, mode, runtime_configs)
     if openrouter_api_key:
         args += ["-e", f"{OPENROUTER_API_KEY_ENV}={openrouter_api_key}"]
     return args
 
 
-def _resolve_env_value(name, environ=None, env_vars=None):
+def _resolve_env_value(
+    name: str,
+    environ: Mapping[str, str] | None = None,
+    env_vars: Mapping[str, str] | None = None,
+) -> str:
     env = os.environ if environ is None else environ
     host_value = env.get(name)
     if _nonempty_string(host_value):
@@ -324,7 +386,7 @@ def _resolve_env_value(name, environ=None, env_vars=None):
     return ""
 
 
-def _looks_like_openrouter_slug(value):
+def _looks_like_openrouter_slug(value: str) -> bool:
     return (
         bool(value)
         and "/" in value
@@ -333,36 +395,44 @@ def _looks_like_openrouter_slug(value):
     )
 
 
-def resolve_default_openrouter_model(env_vars=None, environ=None):
+def resolve_default_openrouter_model(
+    env_vars: Mapping[str, str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> str:
     explicit = _resolve_env_value("OPENROUTER_DEFAULT_MODEL", environ, env_vars)
     if _looks_like_openrouter_slug(explicit):
         return explicit
     default_provider = _resolve_env_value("DEFAULT_PROVIDER", environ, env_vars)
     default_model = _resolve_env_value("DEFAULT_MODEL", environ, env_vars)
-    if default_provider == "openrouter" and default_model:
+    if default_provider == ProviderMode.OPENROUTER.value and default_model:
         return default_model
     if _looks_like_openrouter_slug(default_model):
         return default_model
-    return FALLBACK_OPENROUTER_MODEL
+    return DEFAULT_OPENROUTER_MODEL
 
 
-def _has_cli_flag(args, flag):
+def _has_cli_flag(args: Iterable[str], flag: str) -> bool:
     return any(arg == flag or arg.startswith(f"{flag}=") for arg in args)
 
 
-def apply_default_model_args(pi_forward_args, mode, env_vars=None, environ=None):
+def apply_default_model_args(
+    pi_forward_args: Iterable[str],
+    mode: ProviderMode,
+    env_vars: Mapping[str, str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> list[str]:
     """Append OpenRouter provider/model defaults unless already supplied."""
     args = list(pi_forward_args)
-    if mode != "openrouter":
+    if mode is not ProviderMode.OPENROUTER:
         return args
     if not _has_cli_flag(args, "--provider"):
-        args += ["--provider", "openrouter"]
+        args += ["--provider", mode.value]
     if not _has_cli_flag(args, "--model"):
         args += ["--model", resolve_default_openrouter_model(env_vars, environ)]
     return args
 
 
-def check_macos_rosetta():
+def check_macos_rosetta() -> bool | None:
     """
     On macOS host, check if the running Podman machine has Rosetta translation active.
     Returns:
@@ -406,7 +476,7 @@ def check_macos_rosetta():
     return None
 
 
-def check_image_exists(image_name):
+def check_image_exists(image_name: str) -> bool:
     try:
         res = subprocess.run(
             ["podman", "image", "exists", image_name],
@@ -418,7 +488,7 @@ def check_image_exists(image_name):
         return True
 
 
-def get_existing_container_names():
+def get_existing_container_names() -> set[str]:
     try:
         res = subprocess.run(
             ["podman", "ps", "-a", "--format", "{{.Names}}"],
@@ -431,7 +501,10 @@ def get_existing_container_names():
         return set()
 
 
-def resolve_container_name(base_name, existing_names):
+def resolve_container_name(
+    base_name: str,
+    existing_names: Collection[str],
+) -> str:
     if base_name not in existing_names:
         return base_name
     counter = 2
@@ -440,7 +513,7 @@ def resolve_container_name(base_name, existing_names):
     return f"{base_name}-{counter}"
 
 
-def get_git_ref(project_path):
+def get_git_ref(project_path: Path) -> str | None:
     try:
         # First, try to get the symbolic branch name
         res = subprocess.run(
@@ -476,7 +549,7 @@ def get_git_ref(project_path):
         return None
 
 
-def get_git_ro_mounts(project_path):
+def get_git_ro_mounts(project_path: Path) -> list[str]:
     """
     Mount Git metadata read-only (:ro,z) to allow live inspection of HEAD,
     branch, and commit hash without granting write permission to Git history.
@@ -485,7 +558,7 @@ def get_git_ro_mounts(project_path):
     if not git_indicator.exists():
         return []
 
-    mounts = []
+    mounts: list[str] = []
     if git_indicator.is_dir():
         # Standard repository: protect .git by mounting it read-only over rw /workspace
         mounts.extend(["-v", f"{git_indicator}:/workspace/.git:ro,z"])
@@ -509,7 +582,10 @@ def get_git_ro_mounts(project_path):
     return mounts
 
 
-def ensure_git_worktree(repo_path, project_dir):
+def ensure_git_worktree(
+    repo_path: str | os.PathLike[str],
+    project_dir: str | os.PathLike[str],
+) -> None:
     project_path = Path(project_dir).resolve()
 
     # Create directory if it doesn't exist
@@ -581,7 +657,7 @@ class PortMapping(NamedTuple):
     bind: str | None = None
 
 
-def parse_port_number(text, spec):
+def parse_port_number(text: str, spec: str) -> int:
     if not (text.isascii() and text.isdigit()):
         raise PortError(f"invalid port '{spec}': '{text}' is not a port number")
     number = int(text)
@@ -590,7 +666,7 @@ def parse_port_number(text, spec):
     return number
 
 
-def parse_bind_address(text, spec):
+def parse_bind_address(text: str, spec: str) -> str:
     try:
         return str(ipaddress.IPv4Address(text))
     except ValueError:
@@ -599,7 +675,7 @@ def parse_bind_address(text, spec):
         ) from None
 
 
-def parse_port_spec(spec):
+def parse_port_spec(spec: str) -> list[PortMapping]:
     """Parse one --port value: N, N-M, HOST:CONTAINER or ADDR:HOST:CONTAINER."""
     fields = spec.split(":")
     if len(fields) > 3:
@@ -635,10 +711,10 @@ def parse_port_spec(spec):
     return [PortMapping(port, port)]
 
 
-def parse_port_specs(specs):
+def parse_port_specs(specs: Iterable[str]) -> list[PortMapping]:
     """Parse all --port values, rejecting host ports requested more than once."""
     mappings = [mapping for spec in specs for mapping in parse_port_spec(spec)]
-    seen_hosts = set()
+    seen_hosts: set[int] = set()
     for mapping in mappings:
         if mapping.host in seen_hosts:
             raise PortError(f"host port {mapping.host} is requested more than once")
@@ -646,7 +722,7 @@ def parse_port_specs(specs):
     return mappings
 
 
-def is_port_free(port):
+def is_port_free(port: int) -> bool:
     """Return True when a TCP socket can be bound to the port on the wildcard and loopback addresses.
 
     A wildcard bind is refused when any address holds the port on Linux, so the
@@ -662,18 +738,22 @@ def is_port_free(port):
     return True
 
 
-def default_start_port(project_key):
+def default_start_port(project_key: str) -> int:
     """Hash-derived start of the default range; stable for a given project key."""
     digest = hashlib.sha256(project_key.encode()).digest()
     offset = int.from_bytes(digest[:8], "big") % len(DEFAULT_PORT_RANGE)
     return DEFAULT_PORT_RANGE.start + offset
 
 
-def scan_free_ports(start, is_free: Callable[[int], bool], count):
+def scan_free_ports(
+    start: int,
+    is_free: Callable[[int], bool],
+    count: int,
+) -> list[PortMapping]:
     """Scan the default range forward from start, wrapping around, for count free ports."""
     span = len(DEFAULT_PORT_RANGE)
     start_offset = start - DEFAULT_PORT_RANGE.start
-    chosen = []
+    chosen: list[PortMapping] = []
     for step in range(span):
         port = DEFAULT_PORT_RANGE[(start_offset + step) % span]
         if is_free(port):
@@ -688,11 +768,17 @@ def scan_free_ports(start, is_free: Callable[[int], bool], count):
     )
 
 
-def select_default_ports(project_key, is_free: Callable[[int], bool] = is_port_free):
+def select_default_ports(
+    project_key: str,
+    is_free: Callable[[int], bool] = is_port_free,
+) -> list[PortMapping]:
     return scan_free_ports(default_start_port(project_key), is_free, DEFAULT_PORT_COUNT)
 
 
-def check_explicit_ports_free(mappings, is_free: Callable[[int], bool] = is_port_free):
+def check_explicit_ports_free(
+    mappings: Iterable[PortMapping],
+    is_free: Callable[[int], bool] = is_port_free,
+) -> None:
     for mapping in mappings:
         if not is_free(mapping.host):
             raise PortError(
@@ -701,7 +787,10 @@ def check_explicit_ports_free(mappings, is_free: Callable[[int], bool] = is_port
             )
 
 
-def resolve_bind_addresses(mappings, public):
+def resolve_bind_addresses(
+    mappings: Iterable[PortMapping],
+    public: bool,
+) -> list[PortMapping]:
     """Fill in each mapping's bind address: its explicit address, else --public, else loopback."""
     default = PUBLIC_ADDRESS if public else LOOPBACK_ADDRESS
     return [
@@ -711,13 +800,13 @@ def resolve_bind_addresses(mappings, public):
 
 
 def resolve_port_mappings(
-    port_specs,
-    no_ports,
-    project_key,
+    port_specs: Sequence[str],
+    no_ports: bool,
+    project_key: str,
     is_free: Callable[[int], bool] = is_port_free,
     *,
-    public=False,
-):
+    public: bool = False,
+) -> list[PortMapping]:
     """Return the host-to-container mappings to publish for this launch, with bind addresses set."""
     if no_ports:
         if public:
@@ -731,7 +820,7 @@ def resolve_port_mappings(
     return resolve_bind_addresses(mappings, public)
 
 
-def detect_primary_address():
+def detect_primary_address() -> str | None:
     """Return the IPv4 address of the interface used for outbound traffic, or None.
 
     The UDP socket is connected but no packet is sent; the connect call only selects
@@ -763,9 +852,9 @@ VIRTUAL_INTERFACE_PREFIXES = (
 )
 
 
-def parse_ip_addr_output(text):
+def parse_ip_addr_output(text: str) -> list[tuple[str, str]]:
     """Parse `ip -4 -o addr show` output into (interface, address) pairs."""
-    pairs = []
+    pairs: list[tuple[str, str]] = []
     for line in text.splitlines():
         # Example: "2: eth0    inet 192.168.0.240/24 brd 192.168.0.255 scope global eth0"
         fields = line.split()
@@ -774,10 +863,10 @@ def parse_ip_addr_output(text):
     return pairs
 
 
-def parse_ifconfig_output(text):
+def parse_ifconfig_output(text: str) -> list[tuple[str, str]]:
     """Parse `ifconfig` output (Linux and macOS layouts) into (interface, address) pairs."""
-    pairs = []
-    interface = None
+    pairs: list[tuple[str, str]] = []
+    interface: str | None = None
     for line in text.splitlines():
         if not line:
             continue
@@ -791,7 +880,7 @@ def parse_ifconfig_output(text):
     return pairs
 
 
-def is_link_address(interface, address):
+def is_link_address(interface: str, address: str) -> bool:
     """Return True when an interface address could be used by a client on another machine."""
     if interface.startswith(VIRTUAL_INTERFACE_PREFIXES):
         return False
@@ -802,12 +891,17 @@ def is_link_address(interface, address):
     return not (parsed.is_loopback or parsed.is_link_local or parsed.is_unspecified)
 
 
+AddressParser = Callable[[str], list[tuple[str, str]]]
+AddressCommand = tuple[tuple[str, ...], AddressParser]
+DEFAULT_ADDRESS_COMMANDS: tuple[AddressCommand, ...] = (
+    (("ip", "-4", "-o", "addr", "show"), parse_ip_addr_output),
+    (("ifconfig",), parse_ifconfig_output),
+)
+
+
 def list_host_addresses(
-    commands=(
-        (["ip", "-4", "-o", "addr", "show"], parse_ip_addr_output),
-        (["ifconfig"], parse_ifconfig_output),
-    ),
-):
+    commands: Iterable[AddressCommand] = DEFAULT_ADDRESS_COMMANDS,
+) -> list[str]:
     """Return this host's IPv4 addresses that could be used in links, in interface order.
 
     Tries `ip` first and falls back to `ifconfig` (macOS has no `ip`). Returns an empty
@@ -834,13 +928,16 @@ class PublicHosts(NamedTuple):
     notice: str | None = None
 
 
-def ssh_server_address(environ=os.environ):
+def ssh_server_address(
+    environ: Mapping[str, str] | None = None,
+) -> str | None:
     """Return the IPv4 address that this SSH session connected to, or None.
 
     SSH_CONNECTION holds "client_ip client_port server_ip server_port". It is set for
     SSH login sessions, so the address is one the client has already reached.
     """
-    fields = environ.get("SSH_CONNECTION", "").split()
+    env = os.environ if environ is None else environ
+    fields = env.get("SSH_CONNECTION", "").split()
     if len(fields) != 4:
         return None
     try:
@@ -853,9 +950,9 @@ def ssh_server_address(environ=os.environ):
 
 
 def resolve_public_hosts(
-    mappings,
+    mappings: Iterable[PortMapping],
     *,
-    ssh_address=None,
+    ssh_address: str | None = None,
     detect_addresses: Callable[[], list[str]] = list_host_addresses,
     detect_primary: Callable[[], str | None] = detect_primary_address,
 ) -> PublicHosts:
@@ -872,9 +969,9 @@ def resolve_public_hosts(
     addresses = detect_addresses()
     primary = detect_primary()
     if primary is not None:
-        addresses = [primary] + [a for a in addresses if a != primary]
+        addresses = [primary] + [address for address in addresses if address != primary]
 
-    hosts = [ssh_address] if ssh_address is not None else []
+    hosts: list[str] = [ssh_address] if ssh_address is not None else []
     hosts.append(LOOPBACK_ADDRESS)
     hosts += [address for address in addresses if address not in hosts]
 
@@ -890,14 +987,20 @@ def resolve_public_hosts(
     return PublicHosts(tuple(hosts), notice)
 
 
-def link_hosts(mapping, public_hosts):
+def link_hosts(
+    mapping: PortMapping,
+    public_hosts: Iterable[str],
+) -> list[str]:
     """Hosts a browser can use to reach a published port."""
-    if mapping.bind == PUBLIC_ADDRESS:
+    bind = mapping.bind
+    if bind is None:
+        raise ValueError("Port mapping has no resolved bind address")
+    if bind == PUBLIC_ADDRESS:
         return list(public_hosts)
-    return [mapping.bind]
+    return [bind]
 
 
-def build_publish_args(mappings):
+def build_publish_args(mappings: Iterable[PortMapping]) -> list[str]:
     """Build podman -p arguments that bind each mapping to its host address."""
     return [
         arg
@@ -906,7 +1009,10 @@ def build_publish_args(mappings):
     ]
 
 
-def build_port_env(mappings, public_hosts=()):
+def build_port_env(
+    mappings: Sequence[PortMapping],
+    public_hosts: Sequence[str] = (),
+) -> dict[str, str]:
     """Build container environment variables describing the published ports."""
     if not mappings:
         return {}
@@ -933,7 +1039,12 @@ def build_port_env(mappings, public_hosts=()):
     return env
 
 
-def format_port_banner(mappings, is_default, public_hosts=(), notice=None):
+def format_port_banner(
+    mappings: Sequence[PortMapping],
+    is_default: bool,
+    public_hosts: Sequence[str] = (),
+    notice: str | None = None,
+) -> list[str]:
     source = "default selection, " if is_default else ""
     exposed = any(mapping.bind != LOOPBACK_ADDRESS for mapping in mappings)
     if exposed:
@@ -942,7 +1053,7 @@ def format_port_banner(mappings, is_default, public_hosts=(), notice=None):
         header = f"Ports ({source}published on {LOOPBACK_ADDRESS} only):"
     lines = [header]
     for mapping in mappings:
-        notes = []
+        notes: list[str] = []
         if mapping.host != mapping.container:
             notes.append(f"maps to container port {mapping.container}")
         if mapping.bind == PUBLIC_ADDRESS:
@@ -963,7 +1074,7 @@ def format_port_banner(mappings, is_default, public_hosts=(), notice=None):
     return lines
 
 
-def main():
+def get_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         usage="pi-launch [options] [-- pi_options_and_args]",
         description="Launch pi-coding-agent inside a secure Podman sandbox.",
@@ -990,13 +1101,15 @@ Usage examples:
     parser.add_argument(
         "-p",
         "--project-dir",
-        default=".",
+        type=Path,
+        default=Path("."),
         help="Path to the writeable project workspace on the host. Defaults to current directory. Will be created as a Git worktree if not present.",
     )
 
     parser.add_argument(
         "-c",
         "--gcp-creds",
+        type=Path,
         help="Path to the Google Vertex service account key (.json) file. Defaults to value in global configuration.",
     )
 
@@ -1016,6 +1129,7 @@ Usage examples:
     parser.add_argument(
         "-i",
         "--inspect",
+        type=Path,
         action="append",
         default=[],
         help="Paths to read-only directories on the host to mount under /inspect/ inside the sandbox (can be specified multiple times).",
@@ -1058,6 +1172,10 @@ Usage examples:
         help="Publish ports without an explicit address on 0.0.0.0 (all host interfaces) instead of 127.0.0.1. Ports given as ADDR:HOST:CONTAINER keep their address.",
     )
 
+    return parser
+
+
+def main() -> None:
     # Pre-process arguments to separate launcher options from extra Pi options
     # strictly after a mandatory '--' separator.
     raw_args = sys.argv[1:]
@@ -1068,7 +1186,7 @@ Usage examples:
         launcher_args, pi_forward_args = raw_args, []
 
     # Parse only launcher_args; unrecognized options will trigger a standard error
-    args = parser.parse_args(launcher_args)
+    args = get_parser().parse_args(launcher_args)
 
     # Verify Podman is installed
     if not shutil.which("podman"):
@@ -1105,9 +1223,9 @@ Usage examples:
             file=sys.stderr,
         )
     mode = select_provider_mode(resolved_gcp_creds_path, project_id)
-    if mode == "vertex" and project_id:
+    if mode is ProviderMode.VERTEX and project_id:
         env_vars["GOOGLE_CLOUD_PROJECT"] = project_id
-    if gcp_creds_valid and mode == "openrouter":
+    if gcp_creds_valid and mode is ProviderMode.OPENROUTER:
         print(
             "Warning: GOOGLE_CLOUD_PROJECT is unset or still the placeholder value; starting in OpenRouter mode.",
             file=sys.stderr,
@@ -1247,16 +1365,11 @@ Usage examples:
         if git_ref:
             podman_cmd += ["-e", f"GIT_BRANCH={git_ref}", "-e", f"GIT_REF={git_ref}"]
 
-        # Mount project-local models.json when it applies to the active mode
-        local_models_path = project_path / ".pi" / "models.json"
-        if should_mount_project_models(local_models_path, mode):
-            podman_cmd += [
-                "-v",
-                f"{local_models_path}:/home/pi/.pi/agent/models.json:ro,z",
-            ]
+        # Project model settings take priority whenever present.
+        podman_cmd += build_project_models_args(project_path)
 
         # Mount inspect (read-only) directories if provided under /inspect/<basename>
-        mounted_names = set()
+        mounted_names: set[str] = set()
         for inspect_dir in args.inspect:
             inspect_path = Path(inspect_dir).resolve()
             if not inspect_path.exists():
@@ -1284,8 +1397,8 @@ Usage examples:
             openrouter_api_key,
         )
 
-        # Inject parsed environment variables for the active provider mode
-        for key, val in filter_forwarded_env(env_vars, mode).items():
+        # Inject parsed environment variables not resolved separately.
+        for key, val in forwarded_env(env_vars).items():
             podman_cmd += ["-e", f"{key}={val}"]
 
         # Append image name
@@ -1310,7 +1423,7 @@ Usage examples:
         print("\n" + "=" * 60)
         print(f"Launching sandboxed Pi container: '{container_name}'")
         print(f"Workspace: {project_path}")
-        print(f"Provider mode: {'Vertex' if mode == 'vertex' else 'OpenRouter'}")
+        print(f"Provider mode: {mode.value}")
         if args.amd64:
             print("Architecture: amd64 (Rosetta/emulated)")
         if args.nested_containers:

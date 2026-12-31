@@ -9,5 +9,5 @@ GOOGLE_CLOUD_LOCATION=us-central1
 # OpenRouter API key. A host environment value takes precedence over this file.
 OPENROUTER_API_KEY=
 
-# Optional OpenRouter model override.
-# OPENROUTER_DEFAULT_MODEL=~google/gemini-helium-latest
+# OpenRouter main model
+# OPENROUTER_DEFAULT_MODEL=mistralai/mistral-5-flash
